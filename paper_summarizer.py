@@ -21,7 +21,7 @@ ANALYSIS_TOKENS = 1200
 CONSOLIDATION_TOKENS = 1200
 FINAL_TOKENS = 2500
 
-CACHE_SCHEMA_VERSION = "3"
+CACHE_SCHEMA_VERSION = "4"
 
 EVIDENCE_CATEGORIES = [
     "research_objective",
@@ -39,6 +39,9 @@ EVIDENCE_CATEGORIES = [
 ]
 
 SOURCE_TYPES = [
+    "background_context",
+    "study_objective",
+    "experimental_method",
     "reported_result",
     "experimental_observation",
     "author_interpretation",
@@ -74,9 +77,12 @@ Rules:
 # The model is asked for machine-readable JSON so that the evidence
 # can be stored and filtered by category without another LLM call.
 ANALYSIS_PROMPT = """
-Analyse this scientific research paper extract.
+You are extracting evidence from one section of a scientific research paper.
 
-Extract relevant evidence under these categories:
+Your task is NOT to write a general summary. Extract only distinct, useful
+statements that are explicitly supported by the supplied extract.
+
+Allowed categories:
 - research_objective
 - problem_statement
 - catalyst_composition
@@ -90,37 +96,68 @@ Extract relevant evidence under these categories:
 - future_research
 - other_relevant_finding
 
-For each evidence item, return:
-- category: exactly one category from the list above
-- source_type: one of reported_result, experimental_observation,
-  author_interpretation, hypothesis, limitation_or_future_work,
-  not_specified
-- evidence: a concise but sufficiently detailed statement faithful
-  to the supplied extract
-- page_numbers: an array of original PDF page numbers supporting
-  this specific statement, chosen only from the pages listed below
+Allowed source_type values:
+- background_context: general context or literature motivation, not a result
+- study_objective: what the authors set out to investigate
+- experimental_method: what the authors did or how they tested it
+- reported_result: a quantitative result or explicit finding reported by the study
+- experimental_observation: a qualitative observation made during experiments
+- author_interpretation: the authors' explanation or interpretation of evidence
+- hypothesis: a proposed explanation that is not demonstrated
+- limitation_or_future_work: an explicit limitation or future direction stated by the authors
+- not_specified: use only when the source type genuinely cannot be determined
 
-Rules:
-- Use only the supplied extract.
-- Preserve all numerical values, units and chemical formulas.
-- Do not infer missing catalyst properties or operating conditions.
-- Distinguish measured results from the authors' explanations.
-- Do not label an author interpretation as an experimental result.
-- Do not invent page numbers.
-- If a page cannot be pinpointed, use an empty page_numbers array.
-- Do not create an item for information that is not present.
-- Return valid JSON only. Do not use Markdown fences or commentary.
-- Use this exact JSON shape:
+STRICT EXTRACTION RULES:
+1. Use only information explicitly present in the supplied extract.
+2. Return only categories for which the extract contains actual evidence.
+   Do not try to fill every category.
+3. Do not repeat one statement under multiple categories. Assign it to the
+   single most appropriate category.
+4. Do not turn background motivation into a finding, limitation, or future
+   direction unless the authors explicitly state it as such.
+5. A statement about the aim of studying deactivation is a research objective
+   or problem statement, NOT evidence of an actual deactivation mechanism.
+6. Use catalyst_stability only for evidence about retained activity, activity
+   loss, time-on-stream behaviour, deactivation rate, or stability testing.
+7. Use deactivation_mechanism only when a mechanism is actually described
+   (for example, sintering, coke blockage, oxidation, or active-site loss).
+   Do not infer a mechanism merely because the paper studies deactivation.
+8. Use catalytic_activity for measured conversion, yield, selectivity, rate,
+   or kinetic/activity results. Keep these distinct from stability.
+9. Use carbon_deposition for actual evidence about coke/carbon amount,
+   formation, properties, location, or characterisation. General statements
+   that coke is a known DRM problem belong to background_context or
+   problem_statement.
+10. Use limitations and future_research only when the paper explicitly
+    discusses a limitation or proposes future work. Do not infer them from
+    general motivation.
+11. Classify the source_type accurately. Objectives are study_objective;
+    procedures are experimental_method; literature context is
+    background_context. Reserve reported_result for actual findings.
+12. Preserve numerical values, units, catalyst names, chemical formulas,
+    and comparison conditions exactly as reported.
+13. Each evidence item must be concise but sufficiently specific to be useful.
+14. Do not split one sentence into several duplicate paraphrases.
+15. If the same fact appears more than once in this extract, retain it once.
+16. page_numbers must contain only original PDF page numbers from the list
+    provided below. If a specific page cannot be identified, use [].
+17. Do not invent details, page numbers, or conclusions.
+18. Return valid JSON only, without Markdown fences or commentary.
+
+Return this exact JSON structure:
 {{
   "evidence_items": [
     {{
       "category": "catalyst_stability",
       "source_type": "reported_result",
-      "evidence": "Evidence statement from the extract.",
+      "evidence": "A distinct evidence statement supported by the extract.",
       "page_numbers": [3]
     }}
   ]
 }}
+
+If no relevant evidence is present, return:
+{{"evidence_items": []}}
 
 Paper: {paper_name}
 Available PDF pages in this chunk: {available_pages}
@@ -192,7 +229,10 @@ Rules:
 - Preserve numerical values and units.
 - Use "Not reported in the paper" when information is absent.
 - Retain page references beside findings.
-- Distinguish reported facts from interpretations.
+- Distinguish background context, objectives, methods, reported results,
+  observations, interpretations, hypotheses, limitations and future work.
+- Do not present background information as a finding of this paper.
+- Do not repeat the same finding in multiple sections.
 - If evidence is insufficient to support a statement, omit the
   statement or explicitly identify the limitation.
 
@@ -319,7 +359,59 @@ def validate_evidence_items(parsed, allowed_pages):
             )
         })
 
-    return validated
+    return deduplicate_evidence_items(validated)
+
+
+
+def deduplicate_evidence_items(evidence_items):
+    """
+    Remove repeated evidence within a chunk without merging distinct findings.
+
+    Exact normalized duplicates are removed even if the model assigned
+    different categories. Near-duplicates are removed only when they share
+    the same category and have very high token overlap.
+    """
+
+    unique_items = []
+    seen_exact = set()
+
+    for item in evidence_items:
+        text = item.get("evidence", "")
+        normalized = re.sub(r"\W+", " ", text.lower()).strip()
+        if not normalized:
+            continue
+
+        # Exact duplicate detection, independent of category.
+        if normalized in seen_exact:
+            continue
+
+        tokens = set(normalized.split())
+        is_near_duplicate = False
+
+        for existing in unique_items:
+            if item.get("category") != existing.get("category"):
+                continue
+
+            existing_text = re.sub(
+                r"\W+", " ", existing.get("evidence", "").lower()
+            ).strip()
+            existing_tokens = set(existing_text.split())
+
+            if not tokens or not existing_tokens:
+                continue
+
+            overlap = len(tokens & existing_tokens) / len(tokens | existing_tokens)
+            if overlap >= 0.90:
+                is_near_duplicate = True
+                break
+
+        if is_near_duplicate:
+            continue
+
+        seen_exact.add(normalized)
+        unique_items.append(item)
+
+    return unique_items
 
 
 def format_evidence_for_consolidation(evidence_records):
@@ -638,7 +730,10 @@ Paper: {paper_name}
 
 Requirements:
 - Organise findings under their scientific categories.
-- Remove repetition without discarding distinct findings.
+- Remove exact and near-duplicate statements without discarding distinct findings.
+- Do not convert background context or study objectives into experimental results.
+- Preserve source types: background context, objective, method, result,
+  observation, interpretation, hypothesis, limitation, or future work.
 - Preserve all numerical values, units and chemical formulas.
 - Retain original PDF page references beside each finding.
 - Preserve conflicting findings and identify their page sources.
@@ -855,3 +950,4 @@ def summarize_all_papers(paper_directory=os.path.join("data", "Paper")):
 
 if __name__ == "__main__":
     summarize_all_papers()
+                               
