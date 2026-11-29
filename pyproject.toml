@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "researchpilot"
+version = "0.2.0"
+description = "Evidence-grounded multi-paper scientific RAG and synthesis engine"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "ollama>=0.3.0",
+    "python-dotenv>=1.0.0",
+    "pymupdf>=1.24.0",
+    "numpy>=1.26.0",
+    "faiss-cpu>=1.8.0",
+    "rank-bm25>=0.2.2",
+    "pydantic>=2.7.0",
+    "sentence-transformers>=3.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.6.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+extend-select = ["I", "UP", "B"]

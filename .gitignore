@@ -37,3 +37,5 @@ Summaries/
 # System files
 .DS_Store
 Thumbs.db
+
+*.egg-info/

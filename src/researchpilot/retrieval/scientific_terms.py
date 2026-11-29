@@ -2,7 +2,6 @@
 import re
 import unicodedata
 
-
 # ==========================================
 # 1. SCIENTIFIC TERMINOLOGY DICTIONARY
 # ==========================================

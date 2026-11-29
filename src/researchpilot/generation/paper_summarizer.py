@@ -1,11 +1,11 @@
+import hashlib
+import json
 import os
 import re
-import json
-import hashlib
 
+from config import OLLAMA_MODEL
 from document_processor import extract_text_from_pdf
 from llm_backend import generate_text
-from config import OLLAMA_MODEL
 
 # ==============================
 # CONFIGURATION
@@ -488,7 +488,7 @@ def load_cache(cache_path):
         return None
 
     try:
-        with open(cache_path, "r", encoding="utf-8") as file:
+        with open(cache_path, encoding="utf-8") as file:
             cached = json.load(file)
 
         if (

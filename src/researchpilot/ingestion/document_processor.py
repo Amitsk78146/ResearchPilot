@@ -1,6 +1,7 @@
 
-import pymupdf as fitz
 import os
+
+import pymupdf as fitz
 
 
 def extract_text_from_pdf(pdf_path):
