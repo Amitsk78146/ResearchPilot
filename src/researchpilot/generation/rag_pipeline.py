@@ -1,8 +1,11 @@
 import logging
 import time
+from collections import defaultdict
 from pathlib import Path
 
 from researchpilot.config import RERANK_TOP_K, RETRIEVAL_TOP_K
+from researchpilot.generation.comparator import compare_papers
+from researchpilot.generation.extractor import extract_paper_record
 from researchpilot.generation.llm_backend import generate_text
 from researchpilot.generation.verifier import verify_answer
 from researchpilot.ingestion.document_processor import extract_text_from_pdf
@@ -17,7 +20,7 @@ from researchpilot.retrieval.reranker import BGEreranker
 
 logger = logging.getLogger(__name__)
 
-_CITATION_EXAMPLE = ""
+_CITATION_EXAMPLE = "[" + "Source: filename, Page N" + "]"
 
 SYSTEM_PROMPT = (
     "You are ResearchPilot, a scientific research assistant.\n"
@@ -34,7 +37,7 @@ SYSTEM_PROMPT = (
 
 
 class ResearchPilotPipeline:
-    """End-to-end multi-paper ingestion, hybrid retrieval, reranking, and grounded QA."""
+    """End-to-end multi-paper ingestion, hybrid retrieval, reranking, grounded QA, and synthesis."""
 
     def __init__(self, reranker: BGEreranker | None = None):
         self.reranker = reranker or BGEreranker()
@@ -184,6 +187,26 @@ class ResearchPilotPipeline:
             },
         }
 
+    def compare_loaded_papers(self, max_chunks_per_paper: int = 8) -> dict:
+        """Extract structured experimental schemas from all ingested papers and compare them."""
+        if not self.chunks:
+            raise RuntimeError("No papers ingested. Call ingest_papers() first.")
+
+        grouped: dict[str, list[dict]] = defaultdict(list)
+        for chunk in self.chunks:
+            source = str(chunk.get("metadata", {}).get("source", "unknown"))
+            grouped[source].append(chunk)
+
+        extractions = [
+            extract_paper_record(
+                source=source,
+                chunks=paper_chunks,
+                max_chunks=max_chunks_per_paper,
+            )
+            for source, paper_chunks in grouped.items()
+        ]
+        return compare_papers(extractions)
+
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
@@ -196,12 +219,18 @@ if __name__ == "__main__":
     pipeline = ResearchPilotPipeline()
     total_chunks = pipeline.ingest_papers(pdf_paths)
     print(f"\nResearchPilot ready! Papers: {len(pdf_paths)} | Chunks: {total_chunks}")
+    print("Type 'compare' for a multi-paper matrix or 'exit' to stop.")
 
     while True:
         question = input("\nYou: ").strip()
         if question.lower() == "exit":
             break
         if not question:
+            continue
+
+        if question.lower() == "compare":
+            comparison = pipeline.compare_loaded_papers()
+            print("\n" + comparison["markdown_table"])
             continue
 
         output = pipeline.answer(question)
