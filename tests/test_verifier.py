@@ -2,11 +2,16 @@ from researchpilot.generation import rag_pipeline
 from researchpilot.generation.verifier import extract_citations, verify_answer
 
 
+def _cite(filename: str, page: int, label: str = "Page") -> str:
+    return "[" + f"Source: {filename}, {label} {page}" + "]"
+
+
 def test_extract_citations_parses_unique_refs():
+    c1 = _cite("DRM.pdf", 4)
+    c2 = _cite("DRM2.pdf", 7, label="p.")
     text = (
-        "The Ni/Al2O3 catalyst achieved 88% conversion. "
-        "Stability was maintained for 50 h [Source: DRM.pdf, Page 4] and "
-        "confirmed in."
+        f"The Ni/Al2O3 catalyst achieved 88% conversion {c1}. "
+        f"Stability was maintained for 50 h {c1} and confirmed in {c2}."
     )
     refs = extract_citations(text)
     assert len(refs) == 2
@@ -24,10 +29,8 @@ def test_verify_answer_passes_grounded_response():
             "text": "The Ni/Al2O3 catalyst achieved 88% CH4 conversion at 800 C for 50 h.",
         }
     ]
-    answer = (
-        "The Ni/Al2O3 catalyst achieved 88% CH4 conversion at 800 C "
-        "."
-    )
+    c1 = _cite("DRM.pdf", 4)
+    answer = f"The Ni/Al2O3 catalyst achieved 88% CH4 conversion at 800 C {c1}."
     report = verify_answer(answer, sources)
     assert report.is_grounded is True
     assert report.citation_precision == 1.0
@@ -44,10 +47,8 @@ def test_verify_answer_flags_fabricated_citation_and_numbers():
             "text": "Ni/Al2O3 achieved 75% CH4 conversion at 700 C.",
         }
     ]
-    answer = (
-        "The catalyst achieved 99.5% CH4 conversion at 950 C "
-        "[Source: FakePaper.pdf, Page 12]."
-    )
+    fake_cite = _cite("FakePaper.pdf", 12)
+    answer = f"The catalyst achieved 99.5% CH4 conversion at 950 C {fake_cite}."
     report = verify_answer(answer, sources)
     assert report.is_grounded is False
     assert report.citation_precision == 0.0
@@ -87,13 +88,11 @@ def test_pipeline_answer_returns_verification_and_latency(monkeypatch):
             }
         ],
     )
+    c1 = _cite("DRM.pdf", 3)
     monkeypatch.setattr(
         rag_pipeline,
         "generate_text",
-        lambda **kwargs: (
-            "Ni-Co/CeO2 achieved 91% CH4 conversion at 750 C "
-            "."
-        ),
+        lambda **kwargs: f"Ni-Co/CeO2 achieved 91% CH4 conversion at 750 C {c1}.",
     )
 
     result = pipeline.answer("What conversion did Ni-Co/CeO2 achieve?")

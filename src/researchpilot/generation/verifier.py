@@ -6,7 +6,7 @@ _CITATION_PATTERN = re.compile(
     r"\[\s*Source\s*:\s*([^,\]]+?)\s*,\s*(?:Page|p\.?)\s*(\d+)[^\]]*\]",
     re.IGNORECASE,
 )
-_NUMBER_PATTERN = re.compile(r"\b\d+(?:\.\d+)?%?\b")
+_NUMBER_PATTERN = re.compile(r"(?<![\w.])\d+(?:\.\d+)?%?(?!\w)")
 _STOPWORDS = {
     "the",
     "and",
@@ -62,7 +62,7 @@ class VerificationReport(BaseModel):
 
 
 def extract_citations(text: str) -> list[CitationRef]:
-    """Extract inline citations of the form."""
+    """Extract unique inline source/page citations from generated text."""
     citations: list[CitationRef] = []
     seen: set[tuple[str, int]] = set()
 
