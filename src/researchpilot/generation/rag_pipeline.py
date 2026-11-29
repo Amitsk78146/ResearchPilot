@@ -5,7 +5,12 @@ from researchpilot.config import RERANK_TOP_K, RETRIEVAL_TOP_K
 from researchpilot.generation.llm_backend import generate_text
 from researchpilot.ingestion.document_processor import extract_text_from_pdf
 from researchpilot.ingestion.text_chunker import create_chunks
-from researchpilot.retrieval.embedding_store import create_vector_database, search_database
+from researchpilot.retrieval.embedding_store import (
+    create_vector_database,
+    load_database,
+    save_database,
+    search_database,
+)
 from researchpilot.retrieval.reranker import BGEreranker
 
 logger = logging.getLogger(__name__)
@@ -16,7 +21,7 @@ Answer using ONLY the supplied research excerpts.
 Instructions:
 1. Do not invent experimental results.
 2. Do not introduce unsupported facts.
-3. Cite sources using their PDF filename and page number in this exact format: [Source: filename, Page N].
+3. Cite sources using their PDF filename and page number in this exact format:.
 4. If evidence is insufficient, explicitly say so.
 5. Distinguish reported findings from your interpretation.
 6. Never fabricate a citation."""
@@ -58,6 +63,21 @@ class ResearchPilotPipeline:
             raise ValueError("No research paper chunks were created.")
 
         self.index, self.chunks, self.bm25_index = create_vector_database(all_chunks)
+        return len(self.chunks)
+
+    def save_index(self, save_dir: str | Path) -> Path:
+        if self.index is None or not self.chunks:
+            raise RuntimeError("No index to save. Call ingest_papers() first.")
+        return save_database(
+            self.index,
+            self.chunks,
+            save_dir=save_dir,
+            loaded_papers=self.loaded_papers,
+        )
+
+    def load_index(self, save_dir: str | Path) -> int:
+        self.index, self.chunks, self.bm25_index, manifest = load_database(save_dir)
+        self.loaded_papers = manifest.get("loaded_papers", [])
         return len(self.chunks)
 
     def retrieve(

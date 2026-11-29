@@ -1,5 +1,7 @@
+import json
 import logging
 import re
+from pathlib import Path
 
 import faiss
 import numpy as np
@@ -27,6 +29,13 @@ def generate_embeddings(texts: list[str]) -> np.ndarray:
     return np.array(response["embeddings"], dtype="float32")
 
 
+def _build_bm25_index(chunks: list[dict]) -> BM25Okapi:
+    """Build a terminology-expanded BM25 index from chunk texts."""
+    expanded_documents = [expand_scientific_terms(chunk["text"]) for chunk in chunks]
+    tokenized_corpus = [tokenize(text) for text in expanded_documents]
+    return BM25Okapi(tokenized_corpus)
+
+
 def create_vector_database(chunks: list[dict]):
     """Build FAISS inner-product index and terminology-expanded BM25 index."""
     if not chunks:
@@ -43,18 +52,70 @@ def create_vector_database(chunks: list[dict]):
     faiss_index.add(embeddings)
 
     # B. Scientific terminology expansion + BM25
-    expanded_documents = [expand_scientific_terms(text) for text in texts]
-    tokenized_corpus = [tokenize(text) for text in expanded_documents]
-    bm25_index = BM25Okapi(tokenized_corpus)
+    bm25_index = _build_bm25_index(chunks)
 
     logger.info(
         "Hybrid database ready | FAISS vectors=%d | BM25 docs=%d | dim=%d",
         faiss_index.ntotal,
-        len(tokenized_corpus),
+        len(chunks),
         dimension,
     )
 
     return faiss_index, chunks, bm25_index
+
+
+def save_database(
+    index,
+    chunks: list[dict],
+    save_dir: str | Path,
+    loaded_papers: list[str] | None = None,
+) -> Path:
+    """Persist FAISS index, chunks, and manifest to disk (no pickle)."""
+    target_dir = Path(save_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    faiss.write_index(index, str(target_dir / "faiss.index"))
+
+    (target_dir / "chunks.json").write_text(
+        json.dumps(chunks, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+    manifest = {
+        "embedding_model": EMBEDDING_MODEL,
+        "num_chunks": len(chunks),
+        "loaded_papers": loaded_papers or [],
+    }
+    (target_dir / "manifest.json").write_text(
+        json.dumps(manifest, indent=2),
+        encoding="utf-8",
+    )
+
+    logger.info("Saved hybrid index to %s (%d chunks)", target_dir, len(chunks))
+    return target_dir
+
+
+def load_database(save_dir: str | Path):
+    """Load FAISS index and chunks from disk and rebuild BM25 deterministically."""
+    target_dir = Path(save_dir)
+    faiss_path = target_dir / "faiss.index"
+    chunks_path = target_dir / "chunks.json"
+    manifest_path = target_dir / "manifest.json"
+
+    if not faiss_path.exists() or not chunks_path.exists():
+        raise FileNotFoundError(f"Saved index not found in: {target_dir}")
+
+    faiss_index = faiss.read_index(str(faiss_path))
+    chunks = json.loads(chunks_path.read_text(encoding="utf-8"))
+    manifest = (
+        json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest_path.exists()
+        else {}
+    )
+
+    bm25_index = _build_bm25_index(chunks)
+    logger.info("Loaded hybrid index from %s (%d chunks)", target_dir, len(chunks))
+    return faiss_index, chunks, bm25_index, manifest
 
 
 def search_database(

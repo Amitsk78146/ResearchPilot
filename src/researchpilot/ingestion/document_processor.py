@@ -39,11 +39,9 @@ def _is_valid_table(rows: list[list[str]]) -> bool:
     tokens = [tok for cell in non_empty for tok in cell.split()]
     if not tokens:
         return False
-    single_char_ratio = sum(1 for tok in tokens if len(tok) == 1) / len(tokens)
-    if single_char_ratio > 0.5:
-        return False
 
-    return True
+    single_char_ratio = sum(1 for tok in tokens if len(tok) == 1) / len(tokens)
+    return single_char_ratio <= 0.5
 
 
 def _table_to_markdown(rows: list[list[str | None]]) -> str:
@@ -109,7 +107,12 @@ def extract_text_from_pdf(pdf_path: str | Path) -> list[dict]:
                         markdown_tables.append(md)
                         table_rects.append(fitz.Rect(table.bbox))
             except Exception as exc:  # noqa: BLE001
-                logger.warning("Table extraction skipped on page %d of %s: %s", page_number, path.name, exc)
+                logger.warning(
+                    "Table extraction skipped on page %d of %s: %s",
+                    page_number,
+                    path.name,
+                    exc,
+                )
 
             prose_text = _extract_page_prose_excluding_tables(page, table_rects)
 
