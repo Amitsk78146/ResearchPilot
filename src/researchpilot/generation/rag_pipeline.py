@@ -35,11 +35,21 @@ class ResearchPilotPipeline:
     def ingest_papers(self, pdf_paths: list[str | Path]) -> int:
         all_chunks: list[dict] = []
         self.loaded_papers = []
+        seen_paper_ids: set[str] = set()
 
         for pdf_path in pdf_paths:
             path = Path(pdf_path)
             logger.info("Processing PDF: %s", path.name)
-            pages = extract_text_from_pdf(str(path))
+            pages = extract_text_from_pdf(path)
+            if not pages:
+                continue
+
+            paper_id = pages[0]["paper_id"]
+            if paper_id in seen_paper_ids:
+                logger.info("Skipping duplicate PDF: %s (paper_id=%s)", path.name, paper_id)
+                continue
+
+            seen_paper_ids.add(paper_id)
             chunks = create_chunks(pages, source=path.name)
             all_chunks.extend(chunks)
             self.loaded_papers.append(path.name)
@@ -96,6 +106,7 @@ class ResearchPilotPipeline:
             text = r["text"]
             header = f"Source: {src}, Page: {page}, Chunk: {chunk_id}"
             context_blocks.append(f"[{header}]\n{text}")
+
         user_prompt = (
             f"RESEARCH QUESTION:\n{question}\n\n"
             f"RETRIEVED RESEARCH EXCERPTS:\n" + "\n\n".join(context_blocks) + "\n\n"

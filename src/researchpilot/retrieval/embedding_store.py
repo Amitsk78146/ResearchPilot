@@ -97,7 +97,7 @@ def search_database(
 
     faiss_score_map = {
         int(idx): float(score)
-        for idx, score in zip(faiss_indices[0], faiss_scores[0])
+        for idx, score in zip(faiss_indices[0], faiss_scores[0], strict=True)
         if idx != -1
     }
 

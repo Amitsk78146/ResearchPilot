@@ -36,7 +36,7 @@ class BGEreranker:
 
         # Preserve original documents and metadata
         ranked_results = sorted(
-            zip(documents, scores),
+            zip(documents, scores, strict=True),
             key=lambda x: float(x[1]),
             reverse=True
         )

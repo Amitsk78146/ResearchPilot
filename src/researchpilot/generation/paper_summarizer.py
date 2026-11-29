@@ -895,7 +895,10 @@ def summarize_research_paper(pdf_path, output_dir=OUTPUT_DIR):
 # SUMMARISE ALL PAPERS
 # ==============================
 
-def summarize_all_papers(paper_directory=os.path.join("data", "Paper")):
+def summarize_all_papers(paper_directory=None):
+    """Summarise every PDF in the supplied paper directory."""
+    if paper_directory is None:
+        paper_directory = os.path.join("data", "Paper")
     """Summarise every PDF in the supplied paper directory."""
 
     if not os.path.isdir(paper_directory):
@@ -926,7 +929,7 @@ def summarize_all_papers(paper_directory=os.path.join("data", "Paper")):
             summarize_research_paper(pdf_path)
             successful += 1
 
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             print(f"\nERROR processing {pdf_file}: {error}")
             failed.append(pdf_file)
 
