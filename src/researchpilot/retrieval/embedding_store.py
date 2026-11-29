@@ -2,6 +2,7 @@ import json
 import logging
 import re
 from pathlib import Path
+from typing import Literal
 
 import faiss
 import numpy as np
@@ -14,6 +15,7 @@ from researchpilot.retrieval.scientific_terms import expand_scientific_terms
 logger = logging.getLogger(__name__)
 
 _SUBSCRIPT_MAP = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
+SearchMode = Literal["hybrid", "dense", "bm25"]
 
 
 def tokenize(text: str) -> list[str]:
@@ -124,43 +126,51 @@ def search_database(
     chunks: list[dict],
     bm25_index,
     top_k: int = 20,
+    mode: SearchMode = "hybrid",
 ) -> list[dict]:
-    """Run hybrid FAISS + BM25 search fused with Reciprocal Rank Fusion (RRF)."""
+    """Run dense (FAISS), sparse (BM25), or hybrid (RRF) retrieval."""
     if index.ntotal == 0 or not chunks:
         return []
+    if mode not in ("hybrid", "dense", "bm25"):
+        raise ValueError(f"Unsupported search mode: {mode}")
 
     candidate_k = min(top_k, len(chunks))
 
-    # A. FAISS semantic retrieval
-    query_embedding = generate_embeddings([question])
-    faiss.normalize_L2(query_embedding)
-    faiss_scores, faiss_indices = index.search(query_embedding, candidate_k)
+    faiss_score_map: dict[int, float] = {}
+    faiss_ranked: list[int] = []
+    if mode in ("hybrid", "dense"):
+        query_embedding = generate_embeddings([question])
+        faiss.normalize_L2(query_embedding)
+        faiss_scores, faiss_indices = index.search(query_embedding, candidate_k)
+        for idx, score in zip(faiss_indices[0], faiss_scores[0], strict=True):
+            if idx != -1:
+                idx_int = int(idx)
+                faiss_score_map[idx_int] = float(score)
+                faiss_ranked.append(idx_int)
 
-    # B. BM25 keyword retrieval with scientific term expansion
-    expanded_question = expand_scientific_terms(question)
-    query_tokens = tokenize(expanded_question)
-    bm25_scores = bm25_index.get_scores(query_tokens)
-    bm25_indices = np.argsort(bm25_scores)[::-1][:candidate_k]
+    bm25_scores = np.zeros(len(chunks), dtype="float64")
+    bm25_ranked: list[int] = []
+    if mode in ("hybrid", "bm25"):
+        expanded_question = expand_scientific_terms(question)
+        query_tokens = tokenize(expanded_question)
+        bm25_scores = bm25_index.get_scores(query_tokens)
+        bm25_ranked = [int(i) for i in np.argsort(bm25_scores)[::-1][:candidate_k]]
 
-    # C. Reciprocal Rank Fusion
     rrf_scores: dict[int, float] = {}
-
-    for rank, idx in enumerate(faiss_indices[0], start=1):
-        if idx == -1:
-            continue
-        rrf_scores[int(idx)] = rrf_scores.get(int(idx), 0.0) + 1.0 / (RRF_K + rank)
-
-    for rank, idx in enumerate(bm25_indices, start=1):
-        idx_int = int(idx)
-        rrf_scores[idx_int] = rrf_scores.get(idx_int, 0.0) + 1.0 / (RRF_K + rank)
-
-    ranked_indices = sorted(rrf_scores, key=rrf_scores.get, reverse=True)[:top_k]
-
-    faiss_score_map = {
-        int(idx): float(score)
-        for idx, score in zip(faiss_indices[0], faiss_scores[0], strict=True)
-        if idx != -1
-    }
+    if mode == "dense":
+        ranked_indices = faiss_ranked[:top_k]
+        for rank, idx in enumerate(ranked_indices, start=1):
+            rrf_scores[idx] = 1.0 / (RRF_K + rank)
+    elif mode == "bm25":
+        ranked_indices = bm25_ranked[:top_k]
+        for rank, idx in enumerate(ranked_indices, start=1):
+            rrf_scores[idx] = 1.0 / (RRF_K + rank)
+    else:
+        for rank, idx in enumerate(faiss_ranked, start=1):
+            rrf_scores[idx] = rrf_scores.get(idx, 0.0) + 1.0 / (RRF_K + rank)
+        for rank, idx in enumerate(bm25_ranked, start=1):
+            rrf_scores[idx] = rrf_scores.get(idx, 0.0) + 1.0 / (RRF_K + rank)
+        ranked_indices = sorted(rrf_scores, key=rrf_scores.get, reverse=True)[:top_k]
 
     results = []
     for idx in ranked_indices:
@@ -174,7 +184,7 @@ def search_database(
                 "chunk_id": metadata.get("chunk_id", idx),
                 "similarity": faiss_score_map.get(idx),
                 "bm25_score": float(bm25_scores[idx]),
-                "hybrid_score": float(rrf_scores[idx]),
+                "hybrid_score": float(rrf_scores.get(idx, 0.0)),
             }
         )
 
