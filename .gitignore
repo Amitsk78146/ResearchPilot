@@ -41,3 +41,5 @@ Thumbs.db
 *.egg-info/
 
 index_store/
+
+data/uploads/
