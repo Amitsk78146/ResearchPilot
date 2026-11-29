@@ -5,6 +5,7 @@ from typing import Annotated
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
 
 from researchpilot.api.schemas import (
     CompareRequest,
@@ -40,7 +41,6 @@ def create_app(pipeline: ResearchPilotPipeline | None = None) -> FastAPI:
         allow_headers=["*"],
     )
 
-    # Store pipeline on app.state (lazily created on first request if not injected)
     app.state.pipeline = pipeline
 
     def _get_pipeline() -> ResearchPilotPipeline:
@@ -55,6 +55,10 @@ def create_app(pipeline: ResearchPilotPipeline | None = None) -> FastAPI:
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         response.headers["X-Process-Time-Ms"] = f"{elapsed_ms:.2f}"
         return response
+
+    @app.get("/", include_in_schema=False)
+    def root() -> RedirectResponse:
+        return RedirectResponse(url="/docs")
 
     @app.get("/health", response_model=HealthResponse)
     def health_check() -> HealthResponse:
