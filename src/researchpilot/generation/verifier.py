@@ -3,7 +3,7 @@ import re
 from pydantic import BaseModel, Field
 
 _CITATION_PATTERN = re.compile(
-    r"\[\s*Source\s*:\s*([^,\]]+?)\s*,\s*(?:Page|p\.?)\s*(\d+)[^\]]*\]",
+    r"\[\s*Source\s*:\s*([^,\]]+?)\s*,\s*(?:Page|p\.?)\s*:?\s*(\d+)[^\]]*\]",
     re.IGNORECASE,
 )
 _NUMBER_PATTERN = re.compile(r"(?<![\w.])\d+(?:\.\d+)?%?(?!\w)")
@@ -84,7 +84,7 @@ def _content_tokens(text: str) -> set[str]:
 
 
 def _extract_numbers(text: str) -> set[str]:
-    """Extract numeric values while ignoring page numbers inside citation tags."""
+    """Extract numeric values while ignoring page and chunk numbers inside citation tags."""
     cleaned = _CITATION_PATTERN.sub("", text)
     return set(_NUMBER_PATTERN.findall(cleaned))
 

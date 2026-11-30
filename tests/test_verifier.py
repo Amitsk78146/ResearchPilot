@@ -2,23 +2,28 @@ from researchpilot.generation import rag_pipeline
 from researchpilot.generation.verifier import extract_citations, verify_answer
 
 
-def _cite(filename: str, page: int, label: str = "Page") -> str:
-    return "[" + f"Source: {filename}, {label} {page}" + "]"
+def _cite(filename: str, page: int, label: str = "Page", chunk: int | None = None) -> str:
+    chunk_part = f", Chunk: {chunk}" if chunk is not None else ""
+    return "[" + f"Source: {filename}, {label} {page}{chunk_part}" + "]"
 
 
 def test_extract_citations_parses_unique_refs():
     c1 = _cite("DRM.pdf", 4)
     c2 = _cite("DRM2.pdf", 7, label="p.")
+    c3 = _cite("DRM.pdf", 11, label="Page:", chunk=48)
     text = (
         f"The Ni/Al2O3 catalyst achieved 88% conversion {c1}. "
-        f"Stability was maintained for 50 h {c1} and confirmed in {c2}."
+        f"Stability was maintained for 50 h {c1}, confirmed in {c2}, "
+        f"and detailed in {c3}."
     )
     refs = extract_citations(text)
-    assert len(refs) == 2
+    assert len(refs) == 3
     assert refs[0].source == "DRM.pdf"
     assert refs[0].page == 4
     assert refs[1].source == "DRM2.pdf"
     assert refs[1].page == 7
+    assert refs[2].source == "DRM.pdf"
+    assert refs[2].page == 11
 
 
 def test_verify_answer_passes_grounded_response():
@@ -29,7 +34,7 @@ def test_verify_answer_passes_grounded_response():
             "text": "The Ni/Al2O3 catalyst achieved 88% CH4 conversion at 800 C for 50 h.",
         }
     ]
-    c1 = _cite("DRM.pdf", 4)
+    c1 = _cite("DRM.pdf", 4, label="Page:", chunk=48)
     answer = f"The Ni/Al2O3 catalyst achieved 88% CH4 conversion at 800 C {c1}."
     report = verify_answer(answer, sources)
     assert report.is_grounded is True

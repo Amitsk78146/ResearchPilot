@@ -71,7 +71,9 @@ with st.sidebar:
         accept_multiple_files=True,
     )
 
-    if st.button("Ingest Papers", type="primary", use_container_width=True, disabled=not uploaded_files):
+    if st.button(
+        "Ingest Papers", type="primary", use_container_width=True, disabled=not uploaded_files
+    ):
         files_payload = [
             ("files", (f.name, f.getvalue(), "application/pdf")) for f in uploaded_files
         ]
@@ -165,7 +167,7 @@ with tab_qa:
         with st.spinner("Running hybrid retrieval, BGE reranking, and grounding verification..."):
             try:
                 resp = requests.post(
-                    f"{api_url}/query", json={"question": question}, timeout=180
+                    f"{api_url}/query", json={"question": question}, timeout=300
                 )
                 if resp.ok:
                     payload = resp.json()
@@ -186,7 +188,12 @@ with tab_compare:
         "Extracts Catalyst, Temperature, GHSV, Conversion %, H2/CO Ratio, and Stability via Pydantic schemas."
     )
 
-    max_chunks = st.slider("Max high-signal chunks per paper", min_value=3, max_value=15, value=8)
+    max_chunks = st.slider(
+        "Max high-signal chunks per paper (4 is recommended for local Ollama)",
+        min_value=2,
+        max_value=10,
+        value=4,
+    )
 
     if st.button("Generate Comparison Matrix", type="primary"):
         with st.spinner("Extracting structured experimental parameters across papers..."):
@@ -194,7 +201,7 @@ with tab_compare:
                 resp = requests.post(
                     f"{api_url}/compare",
                     json={"max_chunks_per_paper": max_chunks},
-                    timeout=300,
+                    timeout=900,
                 )
                 if resp.ok:
                     st.session_state.comparison_data = resp.json()

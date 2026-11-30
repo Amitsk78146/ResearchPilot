@@ -13,18 +13,18 @@ Extract experimental parameters ONLY from the provided research paper excerpts.
 
 Rules:
 1. Return ONLY a valid JSON object matching the exact schema requested.
-2. Do not wrap your response in explanations or commentary.
-3. If a field is not explicitly reported in the excerpts, set it to null.
-4. Never fabricate experimental values or page numbers."""
+2. If a field is not explicitly reported in the excerpts, set it to null.
+3. Never fabricate experimental values or page numbers.
+4. Keep strings concise (under 15 words)."""
 
 _SCHEMA_GUIDE = """{
   "title": "string or null",
-  "objective": "1-2 sentence research objective or null",
-  "methodology": "short summary of catalyst preparation/testing method or null",
+  "objective": "1 sentence objective or null",
+  "methodology": "short method summary or null",
   "experiments": [
     {
-      "catalyst": "catalyst name/formula (e.g. Ni/Al2O3)",
-      "reaction_system": "reaction name (e.g. Dry Reforming of Methane) or null",
+      "catalyst": "catalyst formula (e.g. Ni/Al2O3)",
+      "reaction_system": "e.g. Dry Reforming of Methane or null",
       "temperature": "e.g. 750 C or null",
       "pressure": "e.g. 1 atm or null",
       "ghsv": "e.g. 30,000 mL/(g*h) or null",
@@ -32,12 +32,12 @@ _SCHEMA_GUIDE = """{
       "ch4_conversion": "e.g. 85.2% or null",
       "co2_conversion": "e.g. 89.0% or null",
       "h2_co_ratio": "e.g. 0.92 or null",
-      "stability": "e.g. 50 h time-on-stream or null",
+      "stability": "e.g. 50 h or null",
       "key_finding": "short quantitative takeaway or null",
       "evidence_pages": [1, 2]
     }
   ],
-  "limitations": ["short limitation string"]
+  "limitations": ["short limitation"]
 }"""
 
 
@@ -70,7 +70,6 @@ def _parse_json_payload(raw_text: str) -> dict:
     """Extract and parse the first JSON object from an LLM response."""
     cleaned = raw_text.strip()
 
-    # Strip markdown ```json ... ``` fences if present
     fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL)
     if fenced:
         cleaned = fenced.group(1)
@@ -97,17 +96,15 @@ def _score_chunk_for_extraction(chunk: dict) -> float:
     if "reference" in section:
         score -= 5.0
 
-    # Reward quantitative density (numbers, %, temperatures, catalysts)
     num_hits = len(re.findall(r"\b\d+(?:\.\d+)?\s*(?:%|°c|c|k|h|hr|atm|bar|ml)\b", text.lower()))
     score += min(num_hits, 8) * 0.5
     return score
 
 
-def select_extraction_chunks(chunks: list[dict], max_chunks: int = 8) -> list[dict]:
+def select_extraction_chunks(chunks: list[dict], max_chunks: int = 4) -> list[dict]:
     """Select the highest-signal chunks for structured scientific extraction."""
     ranked = sorted(chunks, key=_score_chunk_for_extraction, reverse=True)
     selected = ranked[:max_chunks]
-    # Restore natural page/chunk order for coherent LLM reading
     return sorted(
         selected,
         key=lambda c: (
@@ -120,7 +117,7 @@ def select_extraction_chunks(chunks: list[dict], max_chunks: int = 8) -> list[di
 def extract_paper_record(
     source: str,
     chunks: list[dict],
-    max_chunks: int = 8,
+    max_chunks: int = 4,
 ) -> PaperExtraction:
     """Extract a validated PaperExtraction schema from a single paper's chunks."""
     if not chunks:
@@ -134,7 +131,8 @@ def extract_paper_record(
         meta = chunk.get("metadata", {})
         page = meta.get("page", "?")
         section = meta.get("section", "General")
-        excerpt_blocks.append(f"[Page {page} | Section: {section}]\n{chunk['text']}")
+        snippet = chunk["text"][:900]
+        excerpt_blocks.append(f"[Page {page} | Section: {section}]\n{snippet}")
 
     prompt = (
         f"PAPER FILENAME: {source}\n\n"
@@ -146,8 +144,10 @@ def extract_paper_record(
     raw_response = generate_text(
         prompt=prompt,
         system_prompt=_EXTRACTION_SYSTEM_PROMPT,
-        max_tokens=1200,
+        max_tokens=600,
+        num_ctx=4096,
         temperature=0.1,
+        response_format="json",
     )
 
     try:

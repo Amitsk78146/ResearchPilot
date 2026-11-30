@@ -5,7 +5,7 @@ from pathlib import Path
 
 from researchpilot.config import RERANK_TOP_K, RETRIEVAL_TOP_K
 from researchpilot.generation.comparator import compare_papers
-from researchpilot.generation.extractor import extract_paper_record
+from researchpilot.generation.extractor import PaperExtraction, extract_paper_record
 from researchpilot.generation.llm_backend import generate_text
 from researchpilot.generation.verifier import verify_answer
 from researchpilot.ingestion.document_processor import extract_text_from_pdf
@@ -45,6 +45,7 @@ class ResearchPilotPipeline:
         self.chunks: list[dict] = []
         self.bm25_index = None
         self.loaded_papers: list[str] = []
+        self._extraction_cache: dict[tuple[str, int], PaperExtraction] = {}
 
     def ingest_papers(self, pdf_paths: list[str | Path]) -> int:
         all_chunks: list[dict] = []
@@ -187,7 +188,7 @@ class ResearchPilotPipeline:
             },
         }
 
-    def compare_loaded_papers(self, max_chunks_per_paper: int = 8) -> dict:
+    def compare_loaded_papers(self, max_chunks_per_paper: int = 4) -> dict:
         """Extract structured experimental schemas from all ingested papers and compare them."""
         if not self.chunks:
             raise RuntimeError("No papers ingested. Call ingest_papers() first.")
@@ -197,14 +198,29 @@ class ResearchPilotPipeline:
             source = str(chunk.get("metadata", {}).get("source", "unknown"))
             grouped[source].append(chunk)
 
-        extractions = [
-            extract_paper_record(
+        extractions: list[PaperExtraction] = []
+        for source, paper_chunks in grouped.items():
+            paper_id = str(paper_chunks[0].get("metadata", {}).get("paper_id", source))
+            cache_key = (paper_id, max_chunks_per_paper)
+
+            if cache_key in self._extraction_cache:
+                logger.info("Using cached extraction for %s", source)
+                extractions.append(self._extraction_cache[cache_key])
+                continue
+
+            logger.info(
+                "Extracting structured schema for %s (%d chunks)...",
+                source,
+                max_chunks_per_paper,
+            )
+            record = extract_paper_record(
                 source=source,
                 chunks=paper_chunks,
                 max_chunks=max_chunks_per_paper,
             )
-            for source, paper_chunks in grouped.items()
-        ]
+            self._extraction_cache[cache_key] = record
+            extractions.append(record)
+
         return compare_papers(extractions)
 
 
