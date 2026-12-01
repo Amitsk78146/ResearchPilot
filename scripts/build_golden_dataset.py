@@ -134,7 +134,7 @@ def build_dataset(index_dir: str | Path, output_path: str | Path, per_paper: int
             question = str(parsed.get("question") or parsed.get("Question") or "").strip()
             raw_keywords = parsed.get("expected_keywords") or parsed.get("keywords") or []
             if not question:
-                last_error = f"Empty question in LLM response: {raw[:120]}"
+                last_error = f" question in LLM response: {raw[:120]}"
                 continue
 
             text_lower = text.lower()

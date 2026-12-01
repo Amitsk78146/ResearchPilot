@@ -20,14 +20,14 @@ class VerificationReport:
 
 
 _FULL_CITE_RE = re.compile(
-    r"\]+?),\s*(?:Page|p\.?)\s*:?\s*(\d+)(?:\s*,\s*Chunk\s*:?\s*\d+)?\]",
+    r"\[\s*Source\s*:\s*([^,\]]+?)\s*,\s*(?:Page|p\.?)\s*:?\s*(\d+)(?:\s*,\s*Chunk\s*:?\s*\d+)?\s*\]",
     re.IGNORECASE,
 )
 _SHORT_CITE_RE = re.compile(
-    r"\[([^\[\]]+?\.pdf),\s*(?:Page|p\.?)\s*:?\s*(\d+)(?:\s*,\s*Chunk\s*:?\s*\d+)?\]",
+    r"\[\s*([^,\[\]]+?\.pdf)\s*,\s*(?:Page|p\.?)\s*:?\s*(\d+)(?:\s*,\s*Chunk\s*:?\s*\d+)?\s*\]",
     re.IGNORECASE,
 )
-_NUMBER_RE = re.compile(r"(?<![\w.])\d+(?:\.\d+)?%?(?![\w%])")
+_NUMBER_RE = re.compile(r"(?<![\w.])\d+(?:\.\d+)?%?(?!\w)")
 
 
 def extract_citations(answer: str) -> list[CitationRef]:
@@ -55,11 +55,14 @@ def extract_citations(answer: str) -> list[CitationRef]:
 
 
 def _strip_citations_and_formulas(text: str) -> str:
-    """Remove citation brackets and chemical formula subscripts before numeric auditing."""
+    """Remove citation brackets and chemical formula/alphanumeric tokens before numeric auditing."""
     cleaned = _FULL_CITE_RE.sub(" ", text)
     cleaned = _SHORT_CITE_RE.sub(" ", cleaned)
-    # Remove alphanumeric/chemical tokens containing digits (e.g., CH4, Al2O3, CO2, NiO, s41598)
-    cleaned = re.sub(r"\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]+\b", " ", cleaned)
+    cleaned = re.sub(
+        r"\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]+\b",
+        " ",
+        cleaned,
+    )
     return cleaned
 
 
@@ -118,7 +121,9 @@ def verify_answer(answer: str, sources: list[dict]) -> VerificationReport:
 
     cite_component = citation_precision * 0.5
     num_component = (
-        0.5 if not answer_numbers else max(0.0, (len(answer_numbers) - len(unverified_numbers)) / len(answer_numbers)) * 0.5
+        0.5
+        if not answer_numbers
+        else max(0.0, (len(answer_numbers) - len(unverified_numbers)) / len(answer_numbers)) * 0.5
     )
     grounding_score = round(cite_component + num_component, 3)
     is_grounded = (

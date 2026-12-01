@@ -1,8 +1,8 @@
+from collections.abc import Iterator
+from functools import lru_cache
 import json
 import logging
 import time
-from collections.abc import Iterator
-from functools import lru_cache
 
 import httpx
 import ollama
@@ -34,9 +34,7 @@ def _resolve_cloud_settings(provider: str) -> tuple[str, str, str]:
             config.OPENROUTER_MODEL,
         )
 
-    raise ValueError(
-        f"Unsupported LLM_PROVIDER: '{provider}'. Use 'ollama', 'groq', or 'openrouter'."
-    )
+    raise ValueError(f"Unsupported LLM_PROVIDER: '{provider}'. Use 'ollama', 'groq', or 'openrouter'.")
 
 
 def _build_messages(
@@ -63,7 +61,6 @@ def _cloud_chat_completion(
     max_tokens: int,
     temperature: float,
     json_mode: bool,
-    response_format: dict | None = None,
     max_retries: int = 2,
 ) -> str:
     base_url, api_key, model = _resolve_cloud_settings(provider)
@@ -77,9 +74,7 @@ def _cloud_chat_completion(
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
-    if response_format is not None:
-        payload["response_format"] = response_format
-    elif json_mode:
+    if json_mode:
         payload["response_format"] = {"type": "json_object"}
 
     url = f"{base_url}/chat/completions"
@@ -105,7 +100,7 @@ def _cloud_chat_completion(
             resp.raise_for_status()
             data = resp.json()
             return data["choices"][0]["message"]["content"].strip()
-        except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
+        except Exception as exc:
             last_error = exc
             if attempt < max_retries:
                 time.sleep(2**attempt)
@@ -135,24 +130,22 @@ def _cloud_stream_completion(
     }
     url = f"{base_url}/chat/completions"
 
-    with (
-        httpx.Client(timeout=config.LLM_TIMEOUT_SECONDS) as client,
-        client.stream("POST", url, headers=headers, json=payload) as resp,
-    ):
-        resp.raise_for_status()
-        for line in resp.iter_lines():
-            if not line or not line.startswith("data:"):
-                continue
-            raw = line[len("data:") :].strip()
-            if raw == "[DONE]":
-                break
-            try:
-                chunk = json.loads(raw)
-                delta = chunk["choices"][0].get("delta", {}).get("content", "")
-                if delta:
-                    yield delta
-            except (json.JSONDecodeError, KeyError, IndexError):
-                continue
+    with httpx.Client(timeout=config.LLM_TIMEOUT_SECONDS) as client:
+        with client.stream("POST", url, headers=headers, json=payload) as resp:
+            resp.raise_for_status()
+            for line in resp.iter_lines():
+                if not line or not line.startswith("data:"):
+                    continue
+                raw = line[len("data:") :].strip()
+                if raw == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(raw)
+                    delta = chunk["choices"][0].get("delta", {}).get("content", "")
+                    if delta:
+                        yield delta
+                except (json.JSONDecodeError, KeyError, IndexError):
+                    continue
 
 
 def generate_text(
@@ -162,7 +155,6 @@ def generate_text(
     num_ctx: int = 8192,
     temperature: float | None = None,
     json_mode: bool = False,
-    response_format: dict | None = None,
     history: list[dict[str, str]] | None = None,
     provider: str | None = None,
 ) -> str:
@@ -170,9 +162,6 @@ def generate_text(
     active_provider = (provider or config.LLM_PROVIDER).strip().lower()
     temp = config.TEMPERATURE if temperature is None else temperature
     messages = _build_messages(prompt, system_prompt=system_prompt, history=history)
-    wants_json = json_mode or (
-        isinstance(response_format, dict) and response_format.get("type") in {"json_object", "json_schema"}
-    )
 
     if active_provider == "ollama":
         client = get_ollama_client()
@@ -185,7 +174,7 @@ def generate_text(
                 "num_ctx": num_ctx,
             },
         }
-        if wants_json:
+        if json_mode:
             chat_kwargs["format"] = "json"
 
         response = client.chat(**chat_kwargs)
@@ -196,8 +185,7 @@ def generate_text(
         messages=messages,
         max_tokens=max_tokens,
         temperature=temp,
-        json_mode=wants_json,
-        response_format=response_format,
+        json_mode=json_mode,
     )
 
 
