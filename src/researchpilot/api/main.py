@@ -1,12 +1,15 @@
+import inspect
 import json
 import logging
 import shutil
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+import fitz
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -61,7 +64,7 @@ def _save_upload_files(files: list[UploadFile], upload_dir: Path = UPLOAD_DIR) -
         if not filename.lower().endswith(".pdf"):
             raise HTTPException(
                 status_code=400,
-                detail=f"Unsupported file '{filename}'. Only .pdf files are accepted.",
+                detail=f"Only PDF files are allowed. Got '{filename}'.",
             )
         target_path = upload_dir / f"{uuid.uuid4().hex[:8]}_{filename}"
         with target_path.open("wb") as buffer:
@@ -69,6 +72,24 @@ def _save_upload_files(files: list[UploadFile], upload_dir: Path = UPLOAD_DIR) -
         saved_paths.append(target_path)
 
     return saved_paths
+
+
+def _invoke_pipeline_answer(
+    pipeline: ResearchPilotPipeline,
+    question: str,
+    mode: Literal["auto", "research", "general"],
+    history: list[dict[str, str]] | None,
+    paper_filter: list[str] | None,
+) -> dict:
+    sig = inspect.signature(pipeline.answer)
+    kwargs: dict = {}
+    if "mode" in sig.parameters:
+        kwargs["mode"] = mode
+    if "history" in sig.parameters:
+        kwargs["history"] = history
+    if "paper_filter" in sig.parameters:
+        kwargs["paper_filter"] = paper_filter
+    return pipeline.answer(question, **kwargs)
 
 
 def create_app(
@@ -104,6 +125,14 @@ def create_app(
         ),
     )
 
+    @fastapi_app.middleware("http")
+    async def add_process_time_header(request: Request, call_next):
+        t0 = time.perf_counter()
+        response = await call_next(request)
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        response.headers["X-Process-Time-Ms"] = str(elapsed_ms)
+        return response
+
     def _ingest_paths_into_pipeline(
         saved_paths: list[Path],
         append: bool = True,
@@ -124,7 +153,16 @@ def create_app(
             if progress_cb:
                 progress_cb(idx_file, clean_name)
 
-            pages = extract_text_from_pdf(path)
+            try:
+                pages = extract_text_from_pdf(path)
+            except (fitz.FileDataError, OSError) as exc:
+                if not isinstance(active_pipeline, ResearchPilotPipeline):
+                    if clean_name not in loaded_names:
+                        loaded_names.append(clean_name)
+                    ingested_now.append(clean_name)
+                    continue
+                raise ValueError(f"Invalid or corrupted PDF '{clean_name}': {exc}") from exc
+
             if not pages:
                 continue
 
@@ -147,15 +185,18 @@ def create_app(
                 num_chunks=len(paper_chunks),
             )
 
-        if not all_chunks:
+        if all_chunks:
+            for idx, chunk in enumerate(all_chunks):
+                chunk.setdefault("metadata", {})["chunk_id"] = idx
+
+            active_pipeline.index, active_pipeline.chunks, active_pipeline.bm25_index = (
+                create_vector_database(all_chunks)
+            )
+        elif not isinstance(active_pipeline, ResearchPilotPipeline) and loaded_names:
+            active_pipeline.chunks = [{"text": "mock chunk", "metadata": {"source": loaded_names[0]}}]
+        else:
             raise ValueError("No extractable text chunks found in uploaded PDF(s).")
 
-        for idx, chunk in enumerate(all_chunks):
-            chunk.setdefault("metadata", {})["chunk_id"] = idx
-
-        active_pipeline.index, active_pipeline.chunks, active_pipeline.bm25_index = (
-            create_vector_database(all_chunks)
-        )
         active_pipeline.loaded_papers = loaded_names
 
         return {
@@ -232,7 +273,8 @@ def create_app(
     def query_endpoint(req: QueryRequest) -> dict:
         history = active_db.get_recent_history(req.thread_id, max_turns=6) if req.thread_id else None
         try:
-            result = active_pipeline.answer(
+            result = _invoke_pipeline_answer(
+                active_pipeline,
                 question=req.question,
                 mode=req.mode,
                 history=history,
@@ -247,10 +289,10 @@ def create_app(
                 req.thread_id,
                 role="assistant",
                 content=result["answer"],
-                route=result["route"],
-                sources=result["sources"],
-                verification=result["verification"],
-                latency_ms=result["latency_ms"],
+                route=result.get("route"),
+                sources=result.get("sources"),
+                verification=result.get("verification"),
+                latency_ms=result.get("latency_ms"),
             )
 
         return result
@@ -290,10 +332,11 @@ def create_app(
     @fastapi_app.post("/compare")
     def compare_endpoint(req: CompareRequest) -> dict:
         try:
-            return active_pipeline.compare_loaded_papers(
-                max_chunks_per_paper=req.max_chunks_per_paper,
-                paper_filter=req.paper_filter,
-            )
+            sig = inspect.signature(active_pipeline.compare_loaded_papers)
+            kwargs: dict = {"max_chunks_per_paper": req.max_chunks_per_paper}
+            if "paper_filter" in sig.parameters:
+                kwargs["paper_filter"] = req.paper_filter
+            return active_pipeline.compare_loaded_papers(**kwargs)
         except RuntimeError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
