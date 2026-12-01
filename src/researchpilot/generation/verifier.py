@@ -1,178 +1,137 @@
 import re
-
-from pydantic import BaseModel, Field
-
-_CITATION_PATTERN = re.compile(
-    r"\[\s*Source\s*:\s*([^,\]]+?)\s*,\s*(?:Page|p\.?)\s*:?\s*(\d+)[^\]]*\]",
-    re.IGNORECASE,
-)
-_NUMBER_PATTERN = re.compile(r"(?<![\w.])\d+(?:\.\d+)?%?(?!\w)")
-_STOPWORDS = {
-    "the",
-    "and",
-    "for",
-    "that",
-    "with",
-    "from",
-    "this",
-    "were",
-    "was",
-    "are",
-    "have",
-    "has",
-    "had",
-    "not",
-    "but",
-    "can",
-    "may",
-    "also",
-    "into",
-    "than",
-    "then",
-    "they",
-    "their",
-    "there",
-    "which",
-    "using",
-    "used",
-    "based",
-    "paper",
-    "source",
-    "page",
-    "chunk",
-    "evidence",
-    "reported",
-    "findings",
-}
+from dataclasses import dataclass, field
 
 
-class CitationRef(BaseModel):
+@dataclass
+class CitationRef:
     source: str
     page: int
 
 
-class VerificationReport(BaseModel):
+@dataclass
+class VerificationReport:
     is_grounded: bool
-    grounding_score: float = Field(ge=0.0, le=1.0)
-    citation_precision: float = Field(ge=0.0, le=1.0)
-    valid_citations: list[CitationRef] = Field(default_factory=list)
-    invalid_citations: list[CitationRef] = Field(default_factory=list)
-    unverified_numbers: list[str] = Field(default_factory=list)
-    warnings: list[str] = Field(default_factory=list)
+    grounding_score: float
+    citation_precision: float
+    valid_citations: list[CitationRef] = field(default_factory=list)
+    invalid_citations: list[CitationRef] = field(default_factory=list)
+    unverified_numbers: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
 
-def extract_citations(text: str) -> list[CitationRef]:
-    """Extract unique inline source/page citations from generated text."""
-    citations: list[CitationRef] = []
+_FULL_CITE_RE = re.compile(
+    r"\]+?),\s*(?:Page|p\.?)\s*:?\s*(\d+)(?:\s*,\s*Chunk\s*:?\s*\d+)?\]",
+    re.IGNORECASE,
+)
+_SHORT_CITE_RE = re.compile(
+    r"\[([^\[\]]+?\.pdf),\s*(?:Page|p\.?)\s*:?\s*(\d+)(?:\s*,\s*Chunk\s*:?\s*\d+)?\]",
+    re.IGNORECASE,
+)
+_NUMBER_RE = re.compile(r"(?<![\w.])\d+(?:\.\d+)?%?(?![\w%])")
+
+
+def extract_citations(answer: str) -> list[CitationRef]:
+    """Extract unique (source, page) citations from an answer in order of appearance."""
     seen: set[tuple[str, int]] = set()
+    refs: list[CitationRef] = []
 
-    for match in _CITATION_PATTERN.finditer(text):
-        source = match.group(1).strip()
-        page = int(match.group(2))
-        key = (source.lower(), page)
+    matches: list[tuple[int, str, int]] = []
+    for m in _FULL_CITE_RE.finditer(answer):
+        matches.append((m.start(), m.group(1).strip(), int(m.group(2))))
+    for m in _SHORT_CITE_RE.finditer(answer):
+        src = m.group(1).strip()
+        if src.lower().startswith("source:"):
+            continue
+        matches.append((m.start(), src, int(m.group(2))))
+
+    matches.sort(key=lambda item: item[0])
+    for _, src, page in matches:
+        key = (src.lower(), page)
         if key not in seen:
             seen.add(key)
-            citations.append(CitationRef(source=source, page=page))
+            refs.append(CitationRef(source=src, page=page))
 
-    return citations
-
-
-def _content_tokens(text: str) -> set[str]:
-    """Extract meaningful lowercase tokens for lexical overlap checking."""
-    words = re.findall(r"[a-z0-9]+(?:[./+-][a-z0-9]+)*", text.lower())
-    return {w for w in words if len(w) > 2 and w not in _STOPWORDS}
+    return refs
 
 
-def _extract_numbers(text: str) -> set[str]:
-    """Extract numeric values while ignoring page and chunk numbers inside citation tags."""
-    cleaned = _CITATION_PATTERN.sub("", text)
-    return set(_NUMBER_PATTERN.findall(cleaned))
+def _strip_citations_and_formulas(text: str) -> str:
+    """Remove citation brackets and chemical formula subscripts before numeric auditing."""
+    cleaned = _FULL_CITE_RE.sub(" ", text)
+    cleaned = _SHORT_CITE_RE.sub(" ", cleaned)
+    # Remove alphanumeric/chemical tokens containing digits (e.g., CH4, Al2O3, CO2, NiO, s41598)
+    cleaned = re.sub(r"\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]+\b", " ", cleaned)
+    return cleaned
 
 
-def verify_answer(answer_text: str, retrieved_sources: list[dict]) -> VerificationReport:
-    """Verify citations, numerical claims, and lexical grounding against retrieved chunks."""
-    if not answer_text.strip() or not retrieved_sources:
+def verify_answer(answer: str, sources: list[dict]) -> VerificationReport:
+    """Verify inline citations and numeric claims against retrieved source chunks."""
+    if not answer.strip():
         return VerificationReport(
             is_grounded=False,
             grounding_score=0.0,
             citation_precision=0.0,
-            warnings=["No answer text or retrieved sources available for verification."],
+            warnings=["Empty answer generated."],
         )
 
-    warnings: list[str] = []
-
-    # 1. Build lookup of valid (source, page) pairs from retrieved chunks
     valid_pairs: set[tuple[str, int]] = set()
-    for src in retrieved_sources:
-        name = str(src.get("source", "")).strip().lower()
-        page = src.get("page")
-        if name and page is not None:
-            valid_pairs.add((name, int(page)))
+    evidence_texts: list[str] = []
+    for src in sources:
+        s_name = str(src.get("source", "")).strip().lower()
+        page_val = src.get("page")
+        if s_name and page_val is not None:
+            try:
+                valid_pairs.add((s_name, int(page_val)))
+            except (TypeError, ValueError):
+                pass
+        if src.get("text"):
+            evidence_texts.append(str(src["text"]))
 
-    # 2. Validate extracted citations
-    extracted = extract_citations(answer_text)
+    combined_evidence = _strip_citations_and_formulas(" ".join(evidence_texts)).lower()
+
+    refs = extract_citations(answer)
     valid_citations: list[CitationRef] = []
     invalid_citations: list[CitationRef] = []
+    warnings: list[str] = []
 
-    for ref in extracted:
+    for ref in refs:
         if (ref.source.lower(), ref.page) in valid_pairs:
             valid_citations.append(ref)
         else:
             invalid_citations.append(ref)
 
-    if not extracted:
+    if not refs:
         citation_precision = 0.0
         warnings.append("No inline citations found in the generated answer.")
     else:
-        citation_precision = len(valid_citations) / len(extracted)
+        citation_precision = len(valid_citations) / len(refs)
         if invalid_citations:
-            bad = ", ".join(f"{c.source} p.{c.page}" for c in invalid_citations)
-            warnings.append(f"Fabricated or unretrieved citations detected: {bad}")
+            bad_str = ", ".join(f"{c.source} p.{c.page}" for c in invalid_citations)
+            warnings.append(f"Unverified or fabricated citations detected: {bad_str}")
 
-    # 3. Check quantitative/numerical grounding
-    context_text = "\n".join(str(src.get("text", "")) for src in retrieved_sources)
-    context_numbers = set(_NUMBER_PATTERN.findall(context_text))
-    answer_numbers = _extract_numbers(answer_text)
-
-    # Normalize trailing '%' so "85%" matches "85" in tables
-    normalized_context_nums = {n.rstrip("%") for n in context_numbers}
-    unverified_numbers = sorted(
-        num for num in answer_numbers if num.rstrip("%") not in normalized_context_nums
-    )
+    cleaned_answer = _strip_citations_and_formulas(answer).lower()
+    answer_numbers = sorted(set(_NUMBER_RE.findall(cleaned_answer)))
+    unverified_numbers = [
+        num for num in answer_numbers if num.lower() not in combined_evidence
+    ]
     if unverified_numbers:
-        warnings.append(
-            f"Numbers not found in retrieved excerpts: {', '.join(unverified_numbers)}"
-        )
+        warnings.append(f"Numbers not found in retrieved excerpts: {', '.join(unverified_numbers)}")
 
-    # 4. Lexical overlap between answer content and retrieved excerpts
-    answer_without_citations = _CITATION_PATTERN.sub("", answer_text)
-    answer_tokens = _content_tokens(answer_without_citations)
-    context_tokens = _content_tokens(context_text)
-
-    lexical_overlap = (
-        len(answer_tokens & context_tokens) / len(answer_tokens) if answer_tokens else 0.0
+    cite_component = citation_precision * 0.5
+    num_component = (
+        0.5 if not answer_numbers else max(0.0, (len(answer_numbers) - len(unverified_numbers)) / len(answer_numbers)) * 0.5
     )
-
-    # 5. Numeric consistency ratio
-    numeric_score = (
-        1.0 - (len(unverified_numbers) / len(answer_numbers)) if answer_numbers else 1.0
-    )
-
-    # Weighted grounding score (citations 40%, lexical support 35%, numbers 25%)
-    grounding_score = round(
-        (0.40 * citation_precision) + (0.35 * lexical_overlap) + (0.25 * numeric_score),
-        4,
-    )
+    grounding_score = round(cite_component + num_component, 3)
     is_grounded = (
-        len(invalid_citations) == 0
+        len(refs) > 0
+        and len(invalid_citations) == 0
         and len(unverified_numbers) == 0
-        and grounding_score >= 0.5
+        and grounding_score >= 0.7
     )
 
     return VerificationReport(
         is_grounded=is_grounded,
         grounding_score=grounding_score,
-        citation_precision=round(citation_precision, 4),
+        citation_precision=round(citation_precision, 3),
         valid_citations=valid_citations,
         invalid_citations=invalid_citations,
         unverified_numbers=unverified_numbers,

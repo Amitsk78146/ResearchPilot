@@ -63,6 +63,7 @@ def _cloud_chat_completion(
     max_tokens: int,
     temperature: float,
     json_mode: bool,
+    response_format: dict | None = None,
     max_retries: int = 2,
 ) -> str:
     base_url, api_key, model = _resolve_cloud_settings(provider)
@@ -76,7 +77,9 @@ def _cloud_chat_completion(
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
-    if json_mode:
+    if response_format is not None:
+        payload["response_format"] = response_format
+    elif json_mode:
         payload["response_format"] = {"type": "json_object"}
 
     url = f"{base_url}/chat/completions"
@@ -159,6 +162,7 @@ def generate_text(
     num_ctx: int = 8192,
     temperature: float | None = None,
     json_mode: bool = False,
+    response_format: dict | None = None,
     history: list[dict[str, str]] | None = None,
     provider: str | None = None,
 ) -> str:
@@ -166,6 +170,9 @@ def generate_text(
     active_provider = (provider or config.LLM_PROVIDER).strip().lower()
     temp = config.TEMPERATURE if temperature is None else temperature
     messages = _build_messages(prompt, system_prompt=system_prompt, history=history)
+    wants_json = json_mode or (
+        isinstance(response_format, dict) and response_format.get("type") in {"json_object", "json_schema"}
+    )
 
     if active_provider == "ollama":
         client = get_ollama_client()
@@ -178,7 +185,7 @@ def generate_text(
                 "num_ctx": num_ctx,
             },
         }
-        if json_mode:
+        if wants_json:
             chat_kwargs["format"] = "json"
 
         response = client.chat(**chat_kwargs)
@@ -189,7 +196,8 @@ def generate_text(
         messages=messages,
         max_tokens=max_tokens,
         temperature=temp,
-        json_mode=json_mode,
+        json_mode=wants_json,
+        response_format=response_format,
     )
 
 

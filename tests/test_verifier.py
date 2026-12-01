@@ -11,19 +11,22 @@ def test_extract_citations_parses_unique_refs():
     c1 = _cite("DRM.pdf", 4)
     c2 = _cite("DRM2.pdf", 7, label="p.")
     c3 = _cite("DRM.pdf", 11, label="Page:", chunk=48)
+    c4 = "[" + "s41598-025-23238-x.pdf, p.1" + "]"
     text = (
         f"The Ni/Al2O3 catalyst achieved 88% conversion {c1}. "
         f"Stability was maintained for 50 h {c1}, confirmed in {c2}, "
-        f"and detailed in {c3}."
+        f"detailed in {c3}, and echoed in {c4}."
     )
     refs = extract_citations(text)
-    assert len(refs) == 3
+    assert len(refs) == 4
     assert refs[0].source == "DRM.pdf"
     assert refs[0].page == 4
     assert refs[1].source == "DRM2.pdf"
     assert refs[1].page == 7
     assert refs[2].source == "DRM.pdf"
     assert refs[2].page == 11
+    assert refs[3].source == "s41598-025-23238-x.pdf"
+    assert refs[3].page == 1
 
 
 def test_verify_answer_passes_grounded_response():
@@ -34,7 +37,7 @@ def test_verify_answer_passes_grounded_response():
             "text": "The Ni/Al2O3 catalyst achieved 88% CH4 conversion at 800 C for 50 h.",
         }
     ]
-    c1 = _cite("DRM.pdf", 4, label="Page:", chunk=48)
+    c1 = "[" + "DRM.pdf, p.4" + "]"
     answer = f"The Ni/Al2O3 catalyst achieved 88% CH4 conversion at 800 C {c1}."
     report = verify_answer(answer, sources)
     assert report.is_grounded is True

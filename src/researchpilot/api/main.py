@@ -10,7 +10,8 @@ from typing import Annotated, Literal
 
 import fitz
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import RedirectResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from researchpilot.api.jobs import IngestionJobManager
@@ -99,7 +100,7 @@ def create_app(
     """Create and configure the ResearchPilot FastAPI application."""
     active_pipeline = pipeline or ResearchPilotPipeline()
     active_db = db or ResearchPilotDB()
-    job_manager = IngestionJobManager()
+    active_job_manager = IngestionJobManager()
 
     if (
         pipeline is None
@@ -124,6 +125,10 @@ def create_app(
             "FAISS + BM25 + RRF + BGE reranking, citation verification, and SSE streaming."
         ),
     )
+
+    static_dir = Path(__file__).resolve().parent.parent / "static"
+    if static_dir.exists():
+        fastapi_app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
     @fastapi_app.middleware("http")
     async def add_process_time_header(request: Request, call_next):
@@ -207,8 +212,13 @@ def create_app(
         }
 
     @fastapi_app.get("/", include_in_schema=False)
-    def root() -> RedirectResponse:
-        return RedirectResponse(url="/docs")
+    def root() -> HTMLResponse:
+        index_file = Path(__file__).resolve().parent.parent / "static" / "index.html"
+        if index_file.exists():
+            return HTMLResponse(content=index_file.read_text(encoding="utf-8"))
+        return HTMLResponse(
+            content="<h1>ResearchPilot API</h1><p>Visit <a href='/docs'>/docs</a>.</p>"
+        )
 
     @fastapi_app.get("/health")
     def health() -> dict:
@@ -248,7 +258,7 @@ def create_app(
     ) -> dict:
         saved_paths = _save_upload_files(files, upload_dir=UPLOAD_DIR)
         filenames = [p.name.split("_", 1)[1] if "_" in p.name else p.name for p in saved_paths]
-        job = job_manager.create_job(filenames)
+        job = active_job_manager.create_job(filenames)
 
         def _worker(_job_id: str, paths: list[Path], update_progress) -> dict:
             return _ingest_paths_into_pipeline(
@@ -259,12 +269,12 @@ def create_app(
                 ),
             )
 
-        started = job_manager.start_job(job["job_id"], saved_paths, _worker)
+        started = active_job_manager.start_job(job["job_id"], saved_paths, _worker)
         return {"message": "Background ingestion started.", "job": started}
 
     @fastapi_app.get("/jobs/{job_id}")
     def get_job_status_endpoint(job_id: str) -> dict:
-        job = job_manager.get_job(job_id)
+        job = active_job_manager.get_job(job_id)
         if not job:
             raise HTTPException(status_code=404, detail="Ingestion job not found.")
         return job
@@ -339,6 +349,9 @@ def create_app(
             return active_pipeline.compare_loaded_papers(**kwargs)
         except RuntimeError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Comparison endpoint failed")
+            raise HTTPException(status_code=500, detail=f"Comparison failed: {exc}") from exc
 
     @fastapi_app.post("/index/save")
     def save_index_endpoint(req: IndexPathRequest) -> dict:

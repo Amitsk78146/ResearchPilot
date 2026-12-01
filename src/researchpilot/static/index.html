@@ -1,0 +1,740 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ResearchPilot — Scientific RAG & Hybrid Synthesis</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['"Plus Jakarta Sans"', 'system-ui', 'sans-serif'],
+            mono: ['"JetBrains Mono"', 'monospace'],
+          },
+          colors: {
+            obsidian: { 950: '#030508', 900: '#05070a', 850: '#090e14', 800: '#0e1620' },
+            brand: { 400: '#22d3ee', 500: '#06b6d4', 600: '#0891b2' }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; }
+    code, pre, .font-mono { font-family: 'JetBrains Mono', monospace; }
+    .cyan-grid {
+      background-color: #05070a;
+      background-image:
+        radial-gradient(circle at 15% 10%, rgba(6, 182, 212, 0.14), transparent 36%),
+        radial-gradient(circle at 85% 15%, rgba(20, 184, 166, 0.10), transparent 35%);
+    }
+    html:not(.dark) .cyan-grid {
+      background-color: #f2f7f9;
+      background-image: radial-gradient(circle at 15% 10%, rgba(8, 145, 178, 0.09), transparent 38%);
+    }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(34, 211, 238, 0.22); border-radius: 9999px; }
+    .prose-chat p { margin-bottom: 0.7rem; line-height: 1.68; }
+    .prose-chat p:last-child { margin-bottom: 0; }
+    .prose-chat ul, .prose-chat ol { margin: 0.45rem 0 0.75rem 1.3rem; list-style: disc; }
+    .prose-chat code { background: rgba(6, 182, 212, 0.14); color: #67e8f9; padding: 0.12rem 0.4rem; border-radius: 0.35rem; font-size: 0.84em; }
+    html:not(.dark) .prose-chat code { background: rgba(8, 145, 178, 0.10); color: #0e7490; }
+    .prose-chat pre { background: #030508; color: #e2e8f0; padding: 0.85rem 1rem; border-radius: 0.75rem; border: 1px solid rgba(34, 211, 238, 0.2); overflow-x: auto; margin: 0.65rem 0; }
+    .prose-chat table { width: 100%; border-collapse: collapse; margin: 0.7rem 0; font-size: 0.84rem; }
+    .prose-chat th, .prose-chat td { border: 1px solid rgba(148, 163, 184, 0.22); padding: 0.48rem 0.7rem; text-align: left; }
+    .prose-chat th { background: rgba(6, 182, 212, 0.14); font-weight: 600; }
+    .cite-pill {
+      display: inline-flex; align-items: center; gap: 0.25rem;
+      background: rgba(6, 182, 212, 0.16); color: #67e8f9;
+      border: 1px solid rgba(34, 211, 238, 0.35);
+      border-radius: 9999px; padding: 0.06rem 0.55rem; font-size: 0.74rem; font-weight: 600;
+      cursor: pointer; transition: transform 0.12s ease, background 0.15s ease;
+    }
+    html:not(.dark) .cite-pill { background: rgba(8, 145, 178, 0.10); color: #0e7490; border-color: rgba(8, 145, 178, 0.3); }
+    .cite-pill:hover { transform: translateY(-1px); background: rgba(6, 182, 212, 0.28); }
+  </style>
+</head>
+<body class="cyan-grid text-slate-900 dark:text-slate-100 h-screen overflow-hidden flex flex-col transition-colors duration-200">
+
+  <!-- Top Bar -->
+  <header class="h-14 border-b border-slate-200/80 dark:border-cyan-500/15 bg-white/80 dark:bg-obsidian-900/85 backdrop-blur-xl px-4 flex items-center justify-between shrink-0 z-20">
+    <div class="flex items-center gap-3">
+      <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-cyan-400 to-teal-600 flex items-center justify-center font-bold text-slate-950 text-xs shadow-md shadow-cyan-500/25">RP</div>
+      <div class="flex items-center gap-2">
+        <span class="font-bold tracking-tight text-sm sm:text-base">ResearchPilot</span>
+        <span class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30">CYAN-TELEMETRY v2.0</span>
+      </div>
+      <div id="statusBadge" class="hidden md:flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 rounded-full bg-slate-100 dark:bg-obsidian-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-cyan-500/20">
+        <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+        <span>Connecting...</span>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-2">
+      <button id="openCompareBtn" onclick="openCompareModal()" class="text-xs font-medium px-3 py-1.5 rounded-xl bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30 transition flex items-center gap-1.5">
+        <span>⚖️</span>
+        <span>Compare Papers</span>
+      </button>
+      <button onclick="toggleEvidenceDrawer()" class="xl:hidden text-xs font-medium px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-obsidian-800 border border-slate-200 dark:border-slate-700 transition">
+        Sources
+      </button>
+      <a href="/docs" target="_blank" class="hidden sm:inline-flex text-xs font-medium px-2.5 py-1.5 rounded-xl text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-obsidian-800 transition">
+        API Docs ↗
+      </a>
+      <button onclick="toggleTheme()" title="Toggle Light/Dark Theme" class="w-8 h-8 rounded-xl bg-slate-100 dark:bg-obsidian-800 border border-slate-200 dark:border-cyan-500/20 flex items-center justify-center text-sm transition">
+        🌓
+      </button>
+    </div>
+  </header>
+
+  <!-- Main 3-Pane Workspace -->
+  <div class="flex-1 flex min-h-0 overflow-hidden relative">
+
+    <!-- Left Sidebar -->
+    <aside class="w-72 sm:w-80 border-r border-slate-200/80 dark:border-cyan-500/15 bg-white/80 dark:bg-obsidian-900/75 backdrop-blur-xl flex flex-col min-h-0 shrink-0">
+      <div class="p-3 border-b border-slate-200/70 dark:border-cyan-500/15">
+        <button onclick="createNewThread()" class="w-full py-2 px-3.5 rounded-xl bg-brand-600 hover:bg-brand-500 text-white text-xs font-semibold transition shadow-md shadow-cyan-600/20 flex items-center justify-center gap-1.5">
+          <span>+</span>
+          <span>New Research Thread</span>
+        </button>
+      </div>
+
+      <div class="px-3 pt-3 pb-2.5 border-b border-slate-200/70 dark:border-cyan-500/15 max-h-44 overflow-y-auto">
+        <div class="text-[11px] uppercase tracking-wider text-slate-500 dark:text-cyan-300/70 font-semibold mb-2 px-1">Recent Chats</div>
+        <div id="threadList" class="space-y-1 text-xs"></div>
+      </div>
+
+      <div class="p-3 flex-1 flex flex-col min-h-0">
+        <div class="flex items-center justify-between mb-2 px-1">
+          <span class="text-[11px] uppercase tracking-wider text-slate-500 dark:text-cyan-300/70 font-semibold">
+            Library (<span id="paperCount" class="font-mono">0</span>)
+          </span>
+          <button onclick="selectAllPapers(true)" class="text-[11px] font-medium text-cyan-600 dark:text-cyan-400 hover:underline">Select All</button>
+        </div>
+
+        <label id="dropZone" class="group border border-dashed border-slate-300 dark:border-cyan-500/30 hover:border-cyan-400 rounded-2xl p-3.5 text-center cursor-pointer transition bg-slate-50/80 dark:bg-obsidian-950/70 mb-2.5">
+          <input id="pdfInput" type="file" accept=".pdf" multiple class="hidden" onchange="handleFilesSelected(this.files)" />
+          <div class="w-8 h-8 mx-auto mb-1.5 rounded-xl bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 flex items-center justify-center text-sm group-hover:scale-105 transition">📄</div>
+          <div class="text-xs font-semibold text-slate-800 dark:text-slate-200">Drop PDFs or click to upload</div>
+          <div class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Batch-index 1–15+ papers</div>
+        </label>
+
+        <div id="jobBox" class="hidden mb-2.5 p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-xs">
+          <div class="flex justify-between font-medium mb-1">
+            <span id="jobStatusText" class="text-slate-800 dark:text-slate-200">Indexing...</span>
+            <span id="jobPctText" class="font-mono text-cyan-600 dark:text-cyan-400">0%</span>
+          </div>
+          <div class="w-full h-1.5 bg-slate-200 dark:bg-obsidian-950 rounded-full overflow-hidden">
+            <div id="jobBar" class="h-full bg-gradient-to-r from-cyan-400 to-teal-500 transition-all duration-300" style="width: 0%"></div>
+          </div>
+          <div id="jobCurrentFile" class="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate mt-1"></div>
+        </div>
+
+        <div id="paperList" class="flex-1 overflow-y-auto space-y-1.5 pr-1 text-xs"></div>
+
+        <div class="pt-2.5 border-t border-slate-200/70 dark:border-cyan-500/15 mt-2 flex gap-2">
+          <button onclick="saveIndex()" class="flex-1 py-1.5 px-2 rounded-xl bg-slate-100 dark:bg-obsidian-800 hover:bg-slate-200 dark:hover:bg-obsidian-850 border border-slate-200 dark:border-cyan-500/20 text-[11px] font-medium transition">
+            💾 Save Index
+          </button>
+          <button onclick="loadIndex()" class="flex-1 py-1.5 px-2 rounded-xl bg-slate-100 dark:bg-obsidian-800 hover:bg-slate-200 dark:hover:bg-obsidian-850 border border-slate-200 dark:border-cyan-500/20 text-[11px] font-medium transition">
+            📂 Reload
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Center Chat Area -->
+    <main class="flex-1 flex flex-col min-w-0">
+      <div id="chatMessages" class="flex-1 overflow-y-auto px-4 sm:px-8 py-6 space-y-6">
+        <div id="emptyHero" class="max-w-3xl mx-auto text-center py-10 sm:py-14">
+          <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-mono bg-cyan-500/12 text-cyan-700 dark:text-cyan-300 border border-cyan-500/25 mb-4">
+            <span>◈</span>
+            <span>FAISS + BM25 + RRF + BGE Reranker + Grounding Audit</span>
+          </div>
+          <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
+            Research deeply, or chat freely
+          </h1>
+          <p class="text-sm text-slate-600 dark:text-slate-400 mt-2.5 max-w-xl mx-auto leading-relaxed">
+            Upload papers on the left for citation-verified synthesis and comparison tables, or switch to <span class="text-cyan-600 dark:text-cyan-400 font-semibold">General</span> for everyday LLM help in the same thread.
+          </p>
+          <div class="mt-7 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-left text-xs">
+            <button onclick="quickPrompt('Compare the catalysts, operating temperatures, and stability across the uploaded papers.')" class="p-3.5 rounded-2xl bg-white/85 dark:bg-obsidian-850/90 hover:bg-white dark:hover:bg-obsidian-800 border border-slate-200/80 dark:border-cyan-500/20 hover:border-cyan-400/50 transition shadow-sm">
+              <div class="font-semibold text-slate-800 dark:text-slate-100 mb-1">Catalyst Synthesis</div>
+              <div class="text-slate-500 dark:text-slate-400 line-clamp-2">Compare active metals, supports, and reaction temperatures.</div>
+            </button>
+            <button onclick="quickPrompt('What conversion rates, GHSV values, and coke resistance metrics are reported?')" class="p-3.5 rounded-2xl bg-white/85 dark:bg-obsidian-850/90 hover:bg-white dark:hover:bg-obsidian-800 border border-slate-200/80 dark:border-cyan-500/20 hover:border-cyan-400/50 transition shadow-sm">
+              <div class="font-semibold text-slate-800 dark:text-slate-100 mb-1">Quantitative Metrics</div>
+              <div class="text-slate-500 dark:text-slate-400 line-clamp-2">Pull conversion %, GHSV, and carbon deposition data.</div>
+            </button>
+            <button onclick="quickPrompt('Explain how Reciprocal Rank Fusion differs from cross-encoder reranking in RAG.')" class="p-3.5 rounded-2xl bg-white/85 dark:bg-obsidian-850/90 hover:bg-white dark:hover:bg-obsidian-800 border border-slate-200/80 dark:border-cyan-500/20 hover:border-cyan-400/50 transition shadow-sm">
+              <div class="font-semibold text-slate-800 dark:text-slate-100 mb-1">General LLM Chat</div>
+              <div class="text-slate-500 dark:text-slate-400 line-clamp-2">Ask coding, conceptual, or interview prep questions.</div>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Prompt Bar -->
+      <div class="p-3 sm:p-4 border-t border-slate-200/80 dark:border-cyan-500/15 bg-white/80 dark:bg-obsidian-900/80 backdrop-blur-xl">
+        <form id="chatForm" onsubmit="sendMessage(event)" class="max-w-3xl mx-auto">
+          <div class="rounded-2xl bg-white dark:bg-obsidian-850/95 border border-slate-300/90 dark:border-cyan-500/25 focus-within:border-cyan-400 focus-within:ring-2 focus-within:ring-cyan-500/20 transition p-3 shadow-lg">
+            <textarea id="promptInput" rows="2" placeholder="Ask about your PDFs or anything general... (Enter to send, Shift+Enter for newline)" onkeydown="handleKeyDown(event)" class="w-full bg-transparent resize-none outline-none text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 px-1"></textarea>
+            <div class="flex items-center justify-between pt-2.5 border-t border-slate-200/70 dark:border-cyan-500/15 mt-2">
+              <div class="inline-flex rounded-xl bg-slate-100 dark:bg-obsidian-950 p-0.5 border border-slate-200 dark:border-cyan-500/20 text-xs" role="group">
+                <button type="button" data-mode="auto" onclick="setMode('auto')" class="mode-btn px-3 py-1 rounded-lg bg-brand-600 text-white font-semibold transition">Auto</button>
+                <button type="button" data-mode="research" onclick="setMode('research')" class="mode-btn px-3 py-1 rounded-lg text-slate-600 dark:text-slate-400 transition">Research</button>
+                <button type="button" data-mode="general" onclick="setMode('general')" class="mode-btn px-3 py-1 rounded-lg text-slate-600 dark:text-slate-400 transition">General</button>
+              </div>
+              <button id="sendBtn" type="submit" class="px-4 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-500 disabled:opacity-50 text-white text-xs font-semibold transition">
+                Send ↑
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </main>
+
+    <!-- Right Evidence Drawer -->
+    <aside id="evidenceDrawer" class="w-80 lg:w-96 border-l border-slate-200/80 dark:border-cyan-500/15 bg-white/80 dark:bg-obsidian-900/80 backdrop-blur-xl flex flex-col min-h-0 shrink-0 hidden xl:flex">
+      <div class="p-3.5 border-b border-slate-200/70 dark:border-cyan-500/15 flex items-center justify-between">
+        <div>
+          <h2 class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-cyan-200">Evidence Inspector</h2>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400">Source excerpts, reranker scores & audit</p>
+        </div>
+        <button onclick="toggleEvidenceDrawer(false)" class="xl:hidden text-xs text-slate-400">✕</button>
+      </div>
+      <div id="evidenceContent" class="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
+        <div class="text-slate-400 dark:text-slate-500 text-center py-12 px-4 leading-relaxed">
+          Click any citation pill or source card after a Research answer to inspect exact passages and retrieval scores.
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Comparison Modal -->
+  <div id="compareModal" class="fixed inset-0 z-50 hidden bg-obsidian-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white dark:bg-obsidian-850 border border-slate-200 dark:border-cyan-500/25 rounded-2xl max-w-5xl w-full max-h-[85vh] flex flex-col shadow-2xl">
+      <div class="p-4 border-b border-slate-200 dark:border-cyan-500/15 flex items-center justify-between">
+        <div>
+          <h3 class="font-bold text-base">Multi-Paper Comparison Matrix</h3>
+          <p class="text-xs text-slate-500 dark:text-slate-400">Pydantic-extracted experimental parameters across selected papers</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button onclick="runComparison()" class="text-xs px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30 font-medium transition">
+            ↻ Refresh
+          </button>
+          <button onclick="downloadMatrixCsv()" id="downloadCsvBtn" class="hidden text-xs px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition">
+            ⬇ Download CSV
+          </button>
+          <button onclick="closeCompareModal()" class="text-xs px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-obsidian-800 font-medium">
+            Close ✕
+          </button>
+        </div>
+      </div>
+      <div id="compareBody" class="p-4 overflow-auto flex-1 text-xs"></div>
+    </div>
+  </div>
+
+  <script>
+    const state = {
+      mode: 'auto',
+      threadId: null,
+      papers: [],
+      selectedPapers: new Set(),
+      latestSources: [],
+      latestCsv: '',
+      isStreaming: false,
+      isComparing: false,
+    };
+
+    function toggleTheme() {
+      document.documentElement.classList.toggle('dark');
+    }
+
+    function toggleEvidenceDrawer(forceOpen) {
+      const d = document.getElementById('evidenceDrawer');
+      if (typeof forceOpen === 'boolean') {
+        d.classList.toggle('hidden', !forceOpen);
+        d.classList.toggle('flex', forceOpen);
+      } else {
+        d.classList.toggle('hidden');
+        d.classList.toggle('flex');
+      }
+    }
+
+    function setMode(mode) {
+      state.mode = mode;
+      document.querySelectorAll('.mode-btn').forEach(btn => {
+        const active = btn.dataset.mode === mode;
+        btn.className = active
+          ? 'mode-btn px-3 py-1 rounded-lg bg-brand-600 text-white font-semibold transition'
+          : 'mode-btn px-3 py-1 rounded-lg text-slate-600 dark:text-slate-400 transition';
+      });
+    }
+
+    function handleKeyDown(e) {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage(e);
+      }
+    }
+
+    function quickPrompt(text) {
+      document.getElementById('promptInput').value = text;
+      document.getElementById('promptInput').focus();
+    }
+
+    function hideEmptyHero() {
+      const h = document.getElementById('emptyHero');
+      if (h) h.remove();
+    }
+
+    async function refreshHealthAndPapers() {
+      const badge = document.getElementById('statusBadge');
+      try {
+        const res = await fetch('/health', { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const chunkCount = Number(data.total_chunks || 0);
+        badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-400"></span><span>Online • ${chunkCount} chunks</span>`;
+
+        const prev = new Set(state.selectedPapers);
+        state.papers = Array.isArray(data.loaded_papers) ? data.loaded_papers : [];
+        state.selectedPapers = new Set(
+          state.papers.filter(p => prev.size === 0 || prev.has(p))
+        );
+        if (prev.size === 0) state.papers.forEach(p => state.selectedPapers.add(p));
+        renderPapers();
+      } catch (err) {
+        badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-rose-500"></span><span>Offline (${escapeHtml(err.message)})</span>`;
+      }
+    }
+
+    function renderPapers() {
+      document.getElementById('paperCount').textContent = state.papers.length;
+      const el = document.getElementById('paperList');
+      if (!state.papers.length) {
+        el.innerHTML = `<div class="text-slate-400 text-center py-6">No PDFs indexed yet.</div>`;
+        return;
+      }
+      el.innerHTML = state.papers.map(name => `
+        <label class="flex items-center gap-2 p-2 rounded-xl bg-slate-100/80 dark:bg-obsidian-950/70 border border-slate-200 dark:border-cyan-500/15 cursor-pointer">
+          <input type="checkbox" ${state.selectedPapers.has(name) ? 'checked' : ''} onchange="togglePaperScope('${escapeHtml(name)}', this.checked)" class="rounded accent-cyan-500" />
+          <span class="truncate font-medium" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
+        </label>
+      `).join('');
+    }
+
+    function togglePaperScope(name, checked) {
+      if (checked) state.selectedPapers.add(name);
+      else state.selectedPapers.delete(name);
+    }
+
+    function selectAllPapers(all) {
+      state.selectedPapers.clear();
+      if (all) state.papers.forEach(p => state.selectedPapers.add(p));
+      renderPapers();
+    }
+
+    async function handleFilesSelected(fileList) {
+      const files = Array.from(fileList || []).filter(f => f.name.toLowerCase().endsWith('.pdf'));
+      if (!files.length) return;
+      const fd = new FormData();
+      files.forEach(f => fd.append('files', f));
+
+      const box = document.getElementById('jobBox');
+      const bar = document.getElementById('jobBar');
+      const pct = document.getElementById('jobPctText');
+      const st = document.getElementById('jobStatusText');
+      const fn = document.getElementById('jobCurrentFile');
+
+      box.classList.remove('hidden');
+      st.textContent = 'Uploading...';
+      bar.style.width = '12%';
+      pct.textContent = '12%';
+      fn.textContent = files.map(f => f.name).join(', ');
+
+      try {
+        const res = await fetch('/papers/ingest/async', { method: 'POST', body: fd });
+        const data = await res.json();
+        if (!res.ok) {
+          st.textContent = 'Upload failed';
+          fn.textContent = data.detail || `HTTP ${res.status}`;
+          return;
+        }
+        const jobId = data.job.job_id;
+        const poll = setInterval(async () => {
+          try {
+            const jRes = await fetch(`/jobs/${jobId}`, { cache: 'no-store' });
+            const job = await jRes.json();
+            const p = job.total_files ? Math.round((job.completed_files / job.total_files) * 100) : 0;
+            bar.style.width = `${job.status === 'completed' ? 100 : Math.max(p, 15)}%`;
+            pct.textContent = `${job.status === 'completed' ? 100 : p}%`;
+            st.textContent = `${job.status} (${job.completed_files}/${job.total_files})`;
+            fn.textContent = job.error || job.current_file || '';
+            if (job.status === 'completed' || job.status === 'failed') {
+              clearInterval(poll);
+              await refreshHealthAndPapers();
+              setTimeout(() => box.classList.add('hidden'), 3000);
+            }
+          } catch (pollErr) {
+            clearInterval(poll);
+            st.textContent = 'Polling error';
+            fn.textContent = pollErr.message;
+          }
+        }, 800);
+      } catch (err) {
+        st.textContent = 'Upload failed';
+        fn.textContent = err.message;
+      } finally {
+        document.getElementById('pdfInput').value = '';
+      }
+    }
+
+    async function saveIndex() {
+      try {
+        const res = await fetch('/index/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ directory: 'index_store/default' }),
+        });
+        const d = await res.json();
+        alert(d.message || d.detail || 'Saved');
+      } catch (err) {
+        alert(`Save failed: ${err.message}`);
+      }
+    }
+
+    async function loadIndex() {
+      try {
+        const res = await fetch('/index/load', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ directory: 'index_store/default' }),
+        });
+        const d = await res.json();
+        await refreshHealthAndPapers();
+        alert(d.message || d.detail || 'Loaded');
+      } catch (err) {
+        alert(`Load failed: ${err.message}`);
+      }
+    }
+
+    async function loadThreads() {
+      try {
+        const res = await fetch('/threads', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        const list = document.getElementById('threadList');
+        const threads = data.threads || [];
+        if (!threads.length) {
+          list.innerHTML = `<div class="text-slate-400 px-1">No saved threads yet</div>`;
+          return;
+        }
+        list.innerHTML = threads.map(t => `
+          <div onclick="selectThread('${t.id}')" class="px-2.5 py-1.5 rounded-xl border cursor-pointer truncate transition ${t.id === state.threadId ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-200 border-cyan-500/30 font-medium' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-obsidian-800 border-transparent'}">
+            ${escapeHtml(t.title)}
+          </div>
+        `).join('');
+      } catch {
+        // Ignore transient network hiccup during reload
+      }
+    }
+
+    async function createNewThread() {
+      const res = await fetch('/threads', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'New Research Chat' }),
+      });
+      const t = await res.json();
+      state.threadId = t.id;
+      document.getElementById('chatMessages').innerHTML = '';
+      await loadThreads();
+    }
+
+    async function selectThread(tid) {
+      state.threadId = tid;
+      await loadThreads();
+      const res = await fetch(`/threads/${tid}/messages`, { cache: 'no-store' });
+      const data = await res.json();
+      const box = document.getElementById('chatMessages');
+      box.innerHTML = '';
+      (data.messages || []).forEach(m => {
+        if (m.role === 'user') appendUserBubble(m.content);
+        else appendAssistantBubble(m.content, m.route || 'research', m.sources || [], m.verification, m.latency_ms);
+      });
+    }
+
+    function appendUserBubble(text) {
+      hideEmptyHero();
+      const box = document.getElementById('chatMessages');
+      const div = document.createElement('div');
+      div.className = 'max-w-3xl mx-auto flex justify-end';
+      div.innerHTML = `<div class="max-w-xl rounded-2xl rounded-br-sm bg-brand-600 text-white px-4 py-2.5 text-sm shadow-sm">${escapeHtml(text)}</div>`;
+      box.appendChild(div);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function cleanCitationDisplay(rawText) {
+      let cleaned = String(rawText || '');
+      // Strip ", Chunk: 123" or "Chunk: 123" inside brackets or parentheses
+      cleaned = cleaned.replace(/,\s*Chunk\s*:?\s*\d+/gi, '');
+      cleaned = cleaned.replace(/\bChunk\s*:?\s*\d+\s*,?\s*/gi, '');
+      // Normalize or (file.pdf, Page: 1) into clean citation pills
+      cleaned = cleaned.replace(
+        /[\[\(]\s*(?:Source\s*:\s*)?([^,\)\]]+?)\s*,\s*(?:Page|p\.?)\s*:?\s*(\d+)\s*[\]\)]/gi,
+        (_, src, pg) => `<button type="button" onclick="inspectCitation('${escapeHtml(src.trim())}', ${pg})" class="cite-pill">[${escapeHtml(src.trim())}, p.${pg}]</button>`
+      );
+      return marked.parse(cleaned);
+    }
+
+    function appendAssistantBubble(answer, route, sources, verification, latency) {
+      hideEmptyHero();
+      const box = document.getElementById('chatMessages');
+      const div = document.createElement('div');
+      div.className = 'max-w-3xl mx-auto';
+      const badgeCls = route === 'general'
+        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+        : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-600/30';
+      const meta = [
+        verification && typeof verification.grounding_score === 'number'
+          ? `Grounding ${(verification.grounding_score * 100).toFixed(0)}%`
+          : '',
+        latency && latency.total_ms ? `${latency.total_ms} ms` : '',
+      ].filter(Boolean).join(' • ');
+
+      div.innerHTML = `
+        <div class="rounded-2xl bg-white/90 dark:bg-obsidian-850/90 border border-slate-200 dark:border-cyan-500/20 p-4 sm:p-5 shadow-sm">
+          <div class="flex items-center justify-between gap-2 mb-2.5">
+            <span class="text-[11px] font-mono px-2.5 py-0.5 rounded-full border ${badgeCls} font-medium uppercase">${route}</span>
+            <span class="text-[11px] font-mono text-slate-500">${meta}</span>
+          </div>
+          <div class="prose-chat text-sm text-slate-800 dark:text-slate-200">${cleanCitationDisplay(answer)}</div>
+        </div>
+      `;
+      box.appendChild(div);
+      box.scrollTop = box.scrollHeight;
+      if (sources && sources.length) renderSourcesDrawer(sources, verification);
+    }
+
+    function renderSourcesDrawer(sources, verification) {
+      state.latestSources = sources;
+      const drawer = document.getElementById('evidenceContent');
+      const warn = verification && verification.warnings && verification.warnings.length
+        ? `<div class="p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/25 text-cyan-200 text-[11px] space-y-1">${verification.warnings.map(w => `<div>• ${escapeHtml(w)}</div>`).join('')}</div>`
+        : '';
+      drawer.innerHTML = warn + sources.map((s, i) => `
+        <div id="src-card-${i}" class="p-3 rounded-xl bg-slate-50 dark:bg-obsidian-950/90 border border-slate-200 dark:border-cyan-500/15 space-y-1.5 transition">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold text-cyan-600 dark:text-cyan-400 truncate">${escapeHtml(s.source || 'paper.pdf')} • p.${s.page ?? '?'}</span>
+            <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-obsidian-800">BGE ${Number(s.reranker_score || 0).toFixed(2)}</span>
+          </div>
+          <p class="text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">${escapeHtml((s.text || '').slice(0, 420))}${(s.text || '').length > 420 ? '...' : ''}</p>
+        </div>
+      `).join('');
+    }
+
+    function inspectCitation(sourceName, pageNum) {
+      toggleEvidenceDrawer(true);
+      const idx = state.latestSources.findIndex(
+        s => String(s.source || '').toLowerCase().includes(sourceName.toLowerCase()) && Number(s.page) === Number(pageNum)
+      );
+      if (idx >= 0) {
+        const c = document.getElementById(`src-card-${idx}`);
+        if (c) {
+          c.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          c.classList.add('ring-2', 'ring-cyan-400');
+          setTimeout(() => c.classList.remove('ring-2', 'ring-cyan-400'), 1800);
+        }
+      }
+    }
+
+    async function sendMessage(e) {
+      e.preventDefault();
+      if (state.isStreaming) return;
+      const input = document.getElementById('promptInput');
+      const question = input.value.trim();
+      if (!question) return;
+
+      if (!state.threadId) {
+        const tRes = await fetch('/threads', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: question.slice(0, 60) }),
+        });
+        if (tRes.ok) {
+          const t = await tRes.json();
+          state.threadId = t.id;
+        }
+      }
+
+      input.value = '';
+      appendUserBubble(question);
+      state.isStreaming = true;
+      document.getElementById('sendBtn').disabled = true;
+
+      const box = document.getElementById('chatMessages');
+      const wrap = document.createElement('div');
+      wrap.className = 'max-w-3xl mx-auto';
+      wrap.innerHTML = `
+        <div class="rounded-2xl bg-white/90 dark:bg-obsidian-850/90 border border-slate-200 dark:border-cyan-500/20 p-4 sm:p-5 shadow-sm">
+          <div class="flex items-center justify-between gap-2 mb-2.5">
+            <span id="streamRouteBadge" class="text-[11px] font-mono px-2.5 py-0.5 rounded-full border bg-slate-100 dark:bg-obsidian-800 font-medium uppercase">${state.mode}</span>
+            <span id="streamMeta" class="text-[11px] font-mono text-slate-500">Streaming...</span>
+          </div>
+          <div id="streamBody" class="prose-chat text-sm text-slate-800 dark:text-slate-200"></div>
+        </div>
+      `;
+      box.appendChild(wrap);
+      const bodyEl = wrap.querySelector('#streamBody');
+      const badgeEl = wrap.querySelector('#streamRouteBadge');
+      const metaEl = wrap.querySelector('#streamMeta');
+      let fullText = '';
+      let sources = [];
+      let route = state.mode;
+
+      try {
+        const paperFilter = state.papers.length > 0 && state.selectedPapers.size < state.papers.length
+          ? Array.from(state.selectedPapers)
+          : null;
+
+        const resp = await fetch('/query/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            question,
+            mode: state.mode,
+            thread_id: state.threadId,
+            paper_filter: paperFilter,
+          }),
+        });
+
+        if (!resp.ok) {
+          const errData = await resp.json().catch(() => ({}));
+          throw new Error(errData.detail || `HTTP ${resp.status}`);
+        }
+
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const parts = buf.split('\n\n');
+          buf = parts.pop() || '';
+          for (const part of parts) {
+            if (!part.startsWith('data: ')) continue;
+            const evt = JSON.parse(part.slice(6));
+            if (evt.type === 'meta') {
+              route = evt.route || route;
+              sources = evt.sources || [];
+              badgeEl.textContent = route;
+              if (sources.length) renderSourcesDrawer(sources, null);
+            } else if (evt.type === 'token') {
+              fullText += evt.content || '';
+              bodyEl.innerHTML = cleanCitationDisplay(fullText);
+              box.scrollTop = box.scrollHeight;
+            } else if (evt.type === 'done') {
+              fullText = evt.answer || fullText;
+              sources = evt.sources || sources;
+              bodyEl.innerHTML = cleanCitationDisplay(fullText);
+              metaEl.textContent = [
+                evt.verification && typeof evt.verification.grounding_score === 'number'
+                  ? `Grounding ${(evt.verification.grounding_score * 100).toFixed(0)}%`
+                  : '',
+                evt.latency_ms && evt.latency_ms.total_ms ? `${evt.latency_ms.total_ms} ms` : '',
+              ].filter(Boolean).join(' • ');
+              if (sources.length) renderSourcesDrawer(sources, evt.verification);
+            } else if (evt.type === 'error') {
+              bodyEl.innerHTML = `<span class="text-rose-500">Error: ${escapeHtml(evt.detail)}</span>`;
+            }
+          }
+        }
+      } catch (err) {
+        bodyEl.innerHTML = `<span class="text-rose-500">Stream failed: ${escapeHtml(err.message)}</span>`;
+        metaEl.textContent = 'Failed';
+      } finally {
+        state.isStreaming = false;
+        document.getElementById('sendBtn').disabled = false;
+        await loadThreads();
+      }
+    }
+
+    function openCompareModal() {
+      document.getElementById('compareModal').classList.remove('hidden');
+      runComparison();
+    }
+
+    function closeCompareModal() {
+      document.getElementById('compareModal').classList.add('hidden');
+    }
+
+    async function runComparison() {
+      if (state.isComparing) return;
+      state.isComparing = true;
+      document.getElementById('downloadCsvBtn').classList.add('hidden');
+      const body = document.getElementById('compareBody');
+      body.innerHTML = `<div class="text-slate-400 py-8 text-center">Extracting structured experimental records across papers...</div>`;
+
+      const paperFilter = state.papers.length > 0 && state.selectedPapers.size < state.papers.length
+        ? Array.from(state.selectedPapers)
+        : null;
+
+      try {
+        const res = await fetch('/compare', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ max_chunks_per_paper: 2, paper_filter: paperFilter }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          body.innerHTML = `<div class="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400">${escapeHtml(data.detail || `Comparison failed (HTTP ${res.status})`)}</div>`;
+          return;
+        }
+        state.latestCsv = data.csv_export || '';
+        if (state.latestCsv) {
+          document.getElementById('downloadCsvBtn').classList.remove('hidden');
+        }
+        body.innerHTML = `<div class="prose-chat">${marked.parse(data.markdown_table || 'No table generated.')}</div>`;
+      } catch (err) {
+        body.innerHTML = `<div class="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400">Request failed: ${escapeHtml(err.message)}</div>`;
+      } finally {
+        state.isComparing = false;
+      }
+    }
+
+    function downloadMatrixCsv() {
+      if (!state.latestCsv) return;
+      const b = new Blob([state.latestCsv], { type: 'text/csv;charset=utf-8;' });
+      const u = URL.createObjectURL(b);
+      const a = document.createElement('a');
+      a.href = u;
+      a.download = 'researchpilot_comparison_matrix.csv';
+      a.click();
+      URL.revokeObjectURL(u);
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    refreshHealthAndPapers();
+    loadThreads();
+    setInterval(refreshHealthAndPapers, 5000);
+  </script>
+</body>
+</html>
