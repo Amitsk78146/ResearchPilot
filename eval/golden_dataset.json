@@ -1,1 +1,231 @@
-[]
+[
+  {
+    "id": "q1",
+    "question": "What was the temperature and duration of calcination for the Al2O3 support during the catalyst preparation process?",
+    "expected_source": "DRM.pdf",
+    "expected_pages": [
+      2
+    ],
+    "expected_keywords": []
+  },
+  {
+    "id": "q2",
+    "question": "What is the effect of varying the molar ratio of the feed (CH4:CO2:N2) on the amount of coke deposited on the catalyst, as shown in Figure 6 and Figure 7?",
+    "expected_source": "DRM.pdf",
+    "expected_pages": [
+      9
+    ],
+    "expected_keywords": [
+      "coke deposition"
+    ]
+  },
+  {
+    "id": "q3",
+    "question": "What is the total carbon balance percentage for the catalyst regeneration process, and what conditions were used for this measurement?",
+    "expected_source": "DRM.pdf",
+    "expected_pages": [
+      3
+    ],
+    "expected_keywords": [
+      "99 ± 0.5%",
+      "spent catalysts",
+      "catalyst regeneration"
+    ]
+  },
+  {
+    "id": "q4",
+    "question": "What were the catalyst loadings used in the Ni–Ce/Al2O3 catalyst preparation process described in the study?",
+    "expected_source": "DRM.pdf",
+    "expected_pages": [
+      1
+    ],
+    "expected_keywords": [
+      "5 wt.% Ni",
+      "10 wt.% Ce"
+    ]
+  },
+  {
+    "id": "q5",
+    "question": "What is the effect of excess CH4 in the feed on the coke content deposited on the catalyst after a time-on-stream of 4 hours?",
+    "expected_source": "DRM.pdf",
+    "expected_pages": [
+      6
+    ],
+    "expected_keywords": [
+      "greatest coke content"
+    ]
+  },
+  {
+    "id": "q6",
+    "question": "What is the relationship described in Figure 8 between the calculated activity at the reactor output and the coke content in the catalytic bed, and how is this relationship used to fit the coke concentration data?",
+    "expected_source": "DRM.pdf",
+    "expected_pages": [
+      7
+    ],
+    "expected_keywords": [
+      "coke content",
+      "catalytic bed"
+    ]
+  },
+  {
+    "id": "q7",
+    "question": "What is the stability (in hours) of the Ni/BNf catalyst compared to the Ni-cerium oxide nanocatalysts and the Ni@NiSiAlMgOx catalyst?",
+    "expected_source": "methane-03-00006.pdf",
+    "expected_pages": [
+      13
+    ],
+    "expected_keywords": [
+      "550 h",
+      "550",
+      "320"
+    ]
+  },
+  {
+    "id": "q8",
+    "question": "What is the effect of the effective dispersion of Ni and the avoidance of active components sintering on the service life of the catalysts in the DRM reaction as discussed in the excerpt?",
+    "expected_source": "methane-03-00006.pdf",
+    "expected_pages": [
+      6
+    ],
+    "expected_keywords": [
+      "effective dispersion",
+      "sintering",
+      "service life",
+      "catalyst stability"
+    ]
+  },
+  {
+    "id": "q9",
+    "question": "How does the addition of cerium to the HAP support affect the stability of the Ni single-atom catalyst in DRM applications?",
+    "expected_source": "methane-03-00006.pdf",
+    "expected_pages": [
+      5
+    ],
+    "expected_keywords": [
+      "stabilized",
+      "anti-sintering performance",
+      "HAP-Ce catalyst",
+      "65 h"
+    ]
+  },
+  {
+    "id": "q10",
+    "question": "What is the temperature at which the CO2 and CH4 conversion rates of Ni/CeO2-SiO2-P and Ni/CeO2-SiO2-C were tested and what were the conversion rates for Ni/CeO2-SiO2-P?",
+    "expected_source": "methane-03-00006.pdf",
+    "expected_pages": [
+      7
+    ],
+    "expected_keywords": [
+      "700 ◦C",
+      "87.3%",
+      "80.5%",
+      "67.8%"
+    ]
+  },
+  {
+    "id": "q11",
+    "question": "How does BN compare to traditional oxides in terms of resistance to carbon deposition during DRM, based on the excerpt?",
+    "expected_source": "methane-03-00006.pdf",
+    "expected_pages": [
+      9
+    ],
+    "expected_keywords": [
+      "BN",
+      "traditional oxides",
+      "resistance to carbon deposition",
+      "DRM"
+    ]
+  },
+  {
+    "id": "q12",
+    "question": "What is the minimum operating temperature required for a methane conversion of 60% using the developed catalyst, and how long does the catalyst maintain its activity at this temperature?",
+    "expected_source": "methane-03-00006.pdf",
+    "expected_pages": [
+      10
+    ],
+    "expected_keywords": [
+      "60%",
+      "550 h",
+      "600 ◦C"
+    ]
+  },
+  {
+    "id": "q13",
+    "question": "How does the SBET (surface area per unit mass) change with increasing magnesium oxide content in the catalyst?",
+    "expected_source": "s41598-025-23238-x.pdf",
+    "expected_pages": [
+      5
+    ],
+    "expected_keywords": [
+      "SBET"
+    ]
+  },
+  {
+    "id": "q14",
+    "question": "What is the role of ammonium carbonate in the synthesis of the 10%NiO-5%MgO-Al₂O₃ catalyst?",
+    "expected_source": "s41598-025-23238-x.pdf",
+    "expected_pages": [
+      3
+    ],
+    "expected_keywords": [
+      "ammonium carbonate",
+      "in-situ precipitation",
+      "calcination",
+      "nickel nitrate hexahydrate"
+    ]
+  },
+  {
+    "id": "q15",
+    "question": "What was the gas flow composition used in the Temperature-Programmed Oxidation (TPO) analysis of the used catalyst samples?",
+    "expected_source": "s41598-025-23238-x.pdf",
+    "expected_pages": [
+      4
+    ],
+    "expected_keywords": [
+      "He: O₂",
+      "95:5",
+      "30 mL/min"
+    ]
+  },
+  {
+    "id": "q16",
+    "question": "What is the effect of temperature on the conversion rate of CO₂ and CH₄ in the reforming reaction, as indicated by the TPR results?",
+    "expected_source": "s41598-025-23238-x.pdf",
+    "expected_pages": [
+      8
+    ],
+    "expected_keywords": [
+      "conversion rate",
+      "CO₂",
+      "CH₄",
+      "reforming reaction"
+    ]
+  },
+  {
+    "id": "q17",
+    "question": "What is the effect of increasing MgO loading on the catalyst structure as shown in Fig. 8?",
+    "expected_source": "s41598-025-23238-x.pdf",
+    "expected_pages": [
+      10
+    ],
+    "expected_keywords": [
+      "MgO loading",
+      "catalyst structure",
+      "basicity characteristics",
+      "SEM analysis"
+    ]
+  },
+  {
+    "id": "q18",
+    "question": "What is the effect of moderate MgO loading on the formation of filamentous carbon as observed in the temperature-programmed oxidation profiles?",
+    "expected_source": "s41598-025-23238-x.pdf",
+    "expected_pages": [
+      9
+    ],
+    "expected_keywords": [
+      "moderate MgO loading",
+      "filamentous carbon",
+      "CO decomposition reaction"
+    ]
+  }
+]

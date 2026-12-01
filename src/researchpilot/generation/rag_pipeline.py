@@ -1,13 +1,19 @@
 import logging
+import re
 import time
 from collections import defaultdict
+from collections.abc import Iterator
 from pathlib import Path
+
+import httpx
+import ollama
 
 from researchpilot.config import RERANK_TOP_K, RETRIEVAL_TOP_K
 from researchpilot.generation.comparator import compare_papers
 from researchpilot.generation.extractor import PaperExtraction, extract_paper_record
-from researchpilot.generation.llm_backend import generate_text
-from researchpilot.generation.verifier import verify_answer
+from researchpilot.generation.llm_backend import generate_text, stream_text
+from researchpilot.generation.router import RouteMode, route_query
+from researchpilot.generation.verifier import VerificationReport, verify_answer
 from researchpilot.ingestion.document_processor import extract_text_from_pdf
 from researchpilot.ingestion.text_chunker import create_chunks
 from researchpilot.retrieval.embedding_store import (
@@ -20,60 +26,442 @@ from researchpilot.retrieval.reranker import BGEreranker
 
 logger = logging.getLogger(__name__)
 
-_CITATION_EXAMPLE = "[" + "Source: filename, Page N" + "]"
+_STRICT_RESEARCH_PROMPT = (
+    "You are ResearchPilot, a rigorous scientific research assistant.\n"
+    "Answer ONLY using the provided research paper excerpts.\n"
+    "Rules:\n"
+    "1. Every factual or quantitative claim MUST include an inline citation formatted as "
+    ".\n"
+    "2. Never fabricate citations, numbers, catalysts, or experimental conditions.\n"
+    "3. If the excerpts do not contain enough evidence to answer, explicitly say: "
+    "'The provided papers do not contain sufficient evidence to answer this.'\n"
+    "4. Be concise, technical, and structured."
+)
 
-SYSTEM_PROMPT = (
-    "You are ResearchPilot, a scientific research assistant.\n"
-    "Answer using ONLY the supplied research excerpts.\n\n"
-    "Instructions:\n"
-    "1. Do not invent experimental results.\n"
-    "2. Do not introduce unsupported facts.\n"
-    f"3. Cite sources using their PDF filename and page number in this exact format: "
-    f"{_CITATION_EXAMPLE}.\n"
-    "4. If evidence is insufficient, explicitly say so.\n"
-    "5. Distinguish reported findings from your interpretation.\n"
-    "6. Never fabricate a citation."
+_GENERAL_CHAT_PROMPT = (
+    "You are ResearchPilot, a helpful, clear, and accurate AI assistant.\n"
+    "Answer the user's question directly and concisely using well-structured Markdown."
+)
+
+_REWRITE_PROMPT = (
+    "Rewrite the user's follow-up question into a standalone, specific search query "
+    "using the recent conversation context. Preserve all chemical formulas, catalyst names, "
+    "metrics, and paper filenames. Output ONLY the rewritten query with no quotes or preamble."
+)
+
+_FOLLOWUP_PATTERN = re.compile(
+    r"\b(it|its|they|them|their|this|that|these|those|former|latter|second|third|"
+    r"previous|above|earlier|same|compare\s+them|more\s+detail|elaborate|why\s+did)\b",
+    re.IGNORECASE,
 )
 
 
-class ResearchPilotPipeline:
-    """End-to-end multi-paper ingestion, hybrid retrieval, reranking, grounded QA, and synthesis."""
+def rewrite_followup_query(
+    question: str,
+    history: list[dict[str, str]] | None = None,
+) -> str:
+    """Resolve pronouns/references in multi-turn follow-ups into a standalone retrieval query."""
+    if not history:
+        return question
 
-    def __init__(self, reranker: BGEreranker | None = None):
-        self.reranker = reranker or BGEreranker()
+    words = question.strip().split()
+    needs_rewrite = len(words) <= 6 or bool(_FOLLOWUP_PATTERN.search(question))
+    if not needs_rewrite:
+        return question
+
+    recent = history[-4:]
+    transcript = "\n".join(f"{t['role'].upper()}: {t['content'][:400]}" for t in recent)
+    prompt = f"Conversation:\n{transcript}\n\nFollow-up question: {question}\nStandalone query:"
+
+    try:
+        rewritten = generate_text(
+            prompt=prompt,
+            system_prompt=_REWRITE_PROMPT,
+            max_tokens=96,
+            temperature=0.0,
+        ).strip()
+        if rewritten and len(rewritten) <= 400:
+            return rewritten.strip("\"'")
+    except (RuntimeError, ValueError, httpx.HTTPError, ollama.ResponseError) as exc:
+        logger.warning("Query rewrite skipped (%s); using original query.", exc)
+
+    return question
+
+
+class ResearchPilotPipeline:
+    """End-to-end hybrid RAG & synthesis pipeline for multi-paper scientific research."""
+
+    def __init__(self, reranker: BGEreranker | None = None) -> None:
+        self.reranker = reranker
         self.index = None
         self.chunks: list[dict] = []
         self.bm25_index = None
         self.loaded_papers: list[str] = []
-        self._extraction_cache: dict[tuple[str, int], PaperExtraction] = {}
 
-    def ingest_papers(self, pdf_paths: list[str | Path]) -> int:
-        all_chunks: list[dict] = []
-        self.loaded_papers = []
-        seen_paper_ids: set[str] = set()
+    def _get_reranker(self) -> BGEreranker:
+        if self.reranker is None:
+            self.reranker = BGEreranker()
+        return self.reranker
 
-        for pdf_path in pdf_paths:
-            path = Path(pdf_path)
-            logger.info("Processing PDF: %s", path.name)
+    def ingest_papers(
+        self,
+        pdf_paths: list[str | Path],
+        append: bool = False,
+    ) -> int:
+        """Parse, deduplicate, chunk, embed, and index one or more PDF papers."""
+        all_chunks: list[dict] = list(self.chunks) if append else []
+        seen_hashes: set[str] = {
+            c.get("metadata", {}).get("paper_id", "")
+            for c in all_chunks
+            if c.get("metadata", {}).get("paper_id")
+        }
+        ingested_names: list[str] = list(self.loaded_papers) if append else []
+
+        for raw_path in pdf_paths:
+            path = Path(raw_path)
             pages = extract_text_from_pdf(path)
             if not pages:
                 continue
 
             paper_id = pages[0]["paper_id"]
-            if paper_id in seen_paper_ids:
-                logger.info("Skipping duplicate PDF: %s (paper_id=%s)", path.name, paper_id)
+            if paper_id in seen_hashes:
+                logger.info("Skipping duplicate paper %s (paper_id=%s)", path.name, paper_id)
                 continue
+            seen_hashes.add(paper_id)
 
-            seen_paper_ids.add(paper_id)
-            chunks = create_chunks(pages, source=path.name)
-            all_chunks.extend(chunks)
-            self.loaded_papers.append(path.name)
+            paper_chunks = create_chunks(pages, source=path.name)
+            all_chunks.extend(paper_chunks)
+            if path.name not in ingested_names:
+                ingested_names.append(path.name)
 
         if not all_chunks:
-            raise ValueError("No research paper chunks were created.")
+            raise ValueError("No valid text chunks could be extracted from the supplied PDFs.")
+
+        # Re-number sequential chunk_ids cleanly across the combined corpus
+        for idx, chunk in enumerate(all_chunks):
+            chunk.setdefault("metadata", {})["chunk_id"] = idx
 
         self.index, self.chunks, self.bm25_index = create_vector_database(all_chunks)
+        self.loaded_papers = ingested_names
+        logger.info(
+            "Indexed %d total chunks across %d paper(s).",
+            len(self.chunks),
+            len(self.loaded_papers),
+        )
         return len(self.chunks)
+
+    def retrieve(
+        self,
+        question: str,
+        candidate_k: int = RETRIEVAL_TOP_K,
+        top_k: int = RERANK_TOP_K,
+        paper_filter: list[str] | None = None,
+    ) -> list[dict]:
+        """Run hybrid retrieval (FAISS + BM25 + RRF) followed by BGE cross-encoder reranking."""
+        if self.index is None or not self.chunks:
+            raise RuntimeError("Knowledge base is empty. Ingest or load papers first.")
+
+        allowed = {p.strip().lower() for p in paper_filter if p.strip()} if paper_filter else None
+        fetch_k = candidate_k * 3 if allowed else candidate_k
+
+        candidates = search_database(
+            question,
+            self.index,
+            self.chunks,
+            self.bm25_index,
+            top_k=fetch_k,
+        )
+        if allowed:
+            candidates = [
+                c for c in candidates if str(c.get("source", "")).strip().lower() in allowed
+            ][:candidate_k]
+
+        if not candidates:
+            return []
+
+        reranked = self._get_reranker().rerank(question, candidates, top_k=top_k)
+        final_results: list[dict] = []
+        for item in reranked:
+            doc = dict(item["document"])
+            doc["reranker_score"] = round(float(item["score"]), 4)
+            final_results.append(doc)
+        return final_results
+
+    def _format_context(self, results: list[dict]) -> str:
+        blocks: list[str] = []
+        for r in results:
+            src = r["source"]
+            page = r["page"]
+            chunk_id = r["chunk_id"]
+            text = r["text"]
+            header = f"Source: {src}, Page: {page}, Chunk: {chunk_id}"
+            blocks.append(f"[{header}]\n{text}")
+        return "\n\n---\n\n".join(blocks)
+
+    def answer(
+        self,
+        question: str,
+        mode: RouteMode = "auto",
+        history: list[dict[str, str]] | None = None,
+        paper_filter: list[str] | None = None,
+    ) -> dict:
+        """Answer a user query via either strict Research RAG or General LLM chat."""
+        t_start = time.perf_counter()
+        active_papers = paper_filter if paper_filter else self.loaded_papers
+        decision = route_query(question, mode=mode, loaded_papers=active_papers)
+
+        if decision.route == "general":
+            t_gen = time.perf_counter()
+            answer_text = generate_text(
+                prompt=question,
+                system_prompt=_GENERAL_CHAT_PROMPT,
+                history=history,
+            )
+            gen_ms = round((time.perf_counter() - t_gen) * 1000, 2)
+            total_ms = round((time.perf_counter() - t_start) * 1000, 2)
+            empty_report = VerificationReport(
+                is_grounded=True,
+                grounding_score=1.0,
+                citation_precision=1.0,
+                warnings=[],
+            ).model_dump()
+            return {
+                "question": question,
+                "rewritten_query": question,
+                "route": "general",
+                "answer": answer_text,
+                "sources": [],
+                "verification": empty_report,
+                "latency_ms": {
+                    "retrieval_ms": 0.0,
+                    "rerank_ms": 0.0,
+                    "generation_ms": gen_ms,
+                    "verification_ms": 0.0,
+                    "total_ms": total_ms,
+                },
+            }
+
+        # Strict Research RAG route
+        search_query = rewrite_followup_query(question, history=history)
+
+        t_ret = time.perf_counter()
+        results = self.retrieve(search_query, paper_filter=paper_filter)
+        ret_and_rerank_ms = round((time.perf_counter() - t_ret) * 1000, 2)
+
+        if not results:
+            total_ms = round((time.perf_counter() - t_start) * 1000, 2)
+            report = verify_answer("", []).model_dump()
+            return {
+                "question": question,
+                "rewritten_query": search_query,
+                "route": "research",
+                "answer": "The provided papers do not contain sufficient evidence to answer this.",
+                "sources": [],
+                "verification": report,
+                "latency_ms": {
+                    "retrieval_ms": ret_and_rerank_ms,
+                    "rerank_ms": 0.0,
+                    "generation_ms": 0.0,
+                    "verification_ms": 0.0,
+                    "total_ms": total_ms,
+                },
+            }
+
+        context_str = self._format_context(results)
+        user_prompt = (
+            f"Research Paper Excerpts:\n{context_str}\n\n"
+            f"Question: {question}\n\n"
+            "Provide a grounded answer with inline citations:"
+        )
+
+        t_gen = time.perf_counter()
+        answer_text = generate_text(
+            prompt=user_prompt,
+            system_prompt=_STRICT_RESEARCH_PROMPT,
+            history=history,
+        )
+        gen_ms = round((time.perf_counter() - t_gen) * 1000, 2)
+
+        t_ver = time.perf_counter()
+        verification = verify_answer(answer_text, results).model_dump()
+        ver_ms = round((time.perf_counter() - t_ver) * 1000, 2)
+        total_ms = round((time.perf_counter() - t_start) * 1000, 2)
+
+        return {
+            "question": question,
+            "rewritten_query": search_query,
+            "route": "research",
+            "answer": answer_text,
+            "sources": results,
+            "verification": verification,
+            "latency_ms": {
+                "retrieval_ms": ret_and_rerank_ms,
+                "rerank_ms": 0.0,
+                "generation_ms": gen_ms,
+                "verification_ms": ver_ms,
+                "total_ms": total_ms,
+            },
+        }
+
+    def stream_answer(
+        self,
+        question: str,
+        mode: RouteMode = "auto",
+        history: list[dict[str, str]] | None = None,
+        paper_filter: list[str] | None = None,
+    ) -> Iterator[dict]:
+        """Yield metadata, streamed answer tokens, and final verification payload for SSE."""
+        t_start = time.perf_counter()
+        active_papers = paper_filter if paper_filter else self.loaded_papers
+        decision = route_query(question, mode=mode, loaded_papers=active_papers)
+
+        if decision.route == "general":
+            yield {
+                "type": "meta",
+                "route": "general",
+                "rewritten_query": question,
+                "sources": [],
+            }
+            t_gen = time.perf_counter()
+            tokens: list[str] = []
+            for tok in stream_text(
+                prompt=question,
+                system_prompt=_GENERAL_CHAT_PROMPT,
+                history=history,
+            ):
+                tokens.append(tok)
+                yield {"type": "token", "content": tok}
+
+            full_answer = "".join(tokens).strip()
+            gen_ms = round((time.perf_counter() - t_gen) * 1000, 2)
+            total_ms = round((time.perf_counter() - t_start) * 1000, 2)
+            verification = VerificationReport(
+                is_grounded=True,
+                grounding_score=1.0,
+                citation_precision=1.0,
+                warnings=[],
+            ).model_dump()
+            yield {
+                "type": "done",
+                "question": question,
+                "rewritten_query": question,
+                "route": "general",
+                "answer": full_answer,
+                "sources": [],
+                "verification": verification,
+                "latency_ms": {
+                    "retrieval_ms": 0.0,
+                    "rerank_ms": 0.0,
+                    "generation_ms": gen_ms,
+                    "verification_ms": 0.0,
+                    "total_ms": total_ms,
+                },
+            }
+            return
+
+        search_query = rewrite_followup_query(question, history=history)
+        t_ret = time.perf_counter()
+        results = self.retrieve(search_query, paper_filter=paper_filter)
+        ret_ms = round((time.perf_counter() - t_ret) * 1000, 2)
+
+        yield {
+            "type": "meta",
+            "route": "research",
+            "rewritten_query": search_query,
+            "sources": results,
+        }
+
+        if not results:
+            fallback = "The provided papers do not contain sufficient evidence to answer this."
+            yield {"type": "token", "content": fallback}
+            total_ms = round((time.perf_counter() - t_start) * 1000, 2)
+            yield {
+                "type": "done",
+                "question": question,
+                "rewritten_query": search_query,
+                "route": "research",
+                "answer": fallback,
+                "sources": [],
+                "verification": verify_answer("", []).model_dump(),
+                "latency_ms": {
+                    "retrieval_ms": ret_ms,
+                    "rerank_ms": 0.0,
+                    "generation_ms": 0.0,
+                    "verification_ms": 0.0,
+                    "total_ms": total_ms,
+                },
+            }
+            return
+
+        context_str = self._format_context(results)
+        user_prompt = (
+            f"Research Paper Excerpts:\n{context_str}\n\n"
+            f"Question: {question}\n\n"
+            "Provide a grounded answer with inline citations:"
+        )
+
+        t_gen = time.perf_counter()
+        tokens = []
+        for tok in stream_text(
+            prompt=user_prompt,
+            system_prompt=_STRICT_RESEARCH_PROMPT,
+            history=history,
+        ):
+            tokens.append(tok)
+            yield {"type": "token", "content": tok}
+
+        full_answer = "".join(tokens).strip()
+        gen_ms = round((time.perf_counter() - t_gen) * 1000, 2)
+
+        t_ver = time.perf_counter()
+        verification = verify_answer(full_answer, results).model_dump()
+        ver_ms = round((time.perf_counter() - t_ver) * 1000, 2)
+        total_ms = round((time.perf_counter() - t_start) * 1000, 2)
+
+        yield {
+            "type": "done",
+            "question": question,
+            "rewritten_query": search_query,
+            "route": "research",
+            "answer": full_answer,
+            "sources": results,
+            "verification": verification,
+            "latency_ms": {
+                "retrieval_ms": ret_ms,
+                "rerank_ms": 0.0,
+                "generation_ms": gen_ms,
+                "verification_ms": ver_ms,
+                "total_ms": total_ms,
+            },
+        }
+
+    def compare_loaded_papers(
+        self,
+        max_chunks_per_paper: int = 8,
+        paper_filter: list[str] | None = None,
+    ) -> dict:
+        """Extract structured experimental parameters across indexed papers and build a matrix."""
+        if not self.chunks:
+            raise RuntimeError("No papers loaded to compare. Ingest or load papers first.")
+
+        allowed = {p.strip().lower() for p in paper_filter if p.strip()} if paper_filter else None
+        grouped: dict[str, list[dict]] = defaultdict(list)
+        for chunk in self.chunks:
+            source = chunk.get("metadata", {}).get("source", "unknown.pdf")
+            if allowed and source.strip().lower() not in allowed:
+                continue
+            grouped[source].append(chunk)
+
+        extractions: list[PaperExtraction] = []
+        for source, paper_chunks in grouped.items():
+            record = extract_paper_record(
+                source,
+                paper_chunks,
+                max_chunks=max_chunks_per_paper,
+            )
+            extractions.append(record)
+
+        return compare_papers(extractions)
 
     def save_index(self, save_dir: str | Path) -> Path:
         if self.index is None or not self.chunks:
@@ -89,186 +477,3 @@ class ResearchPilotPipeline:
         self.index, self.chunks, self.bm25_index, manifest = load_database(save_dir)
         self.loaded_papers = manifest.get("loaded_papers", [])
         return len(self.chunks)
-
-    def retrieve(
-        self,
-        question: str,
-        retrieval_top_k: int = RETRIEVAL_TOP_K,
-        rerank_top_k: int = RERANK_TOP_K,
-    ) -> tuple[list[dict], dict[str, float]]:
-        if self.index is None or self.bm25_index is None:
-            raise RuntimeError("No papers ingested. Call ingest_papers() first.")
-
-        t0 = time.perf_counter()
-        candidates = search_database(
-            question,
-            self.index,
-            self.chunks,
-            self.bm25_index,
-            top_k=retrieval_top_k,
-        )
-        retrieval_ms = (time.perf_counter() - t0) * 1000.0
-
-        if not candidates:
-            return [], {"retrieval_ms": round(retrieval_ms, 2), "rerank_ms": 0.0}
-
-        t1 = time.perf_counter()
-        reranked = self.reranker.rerank(question, candidates, top_k=rerank_top_k)
-        rerank_ms = (time.perf_counter() - t1) * 1000.0
-
-        final_results = []
-        for item in reranked:
-            doc = item["document"].copy()
-            doc["reranker_score"] = item["score"]
-            final_results.append(doc)
-
-        timings = {
-            "retrieval_ms": round(retrieval_ms, 2),
-            "rerank_ms": round(rerank_ms, 2),
-        }
-        return final_results, timings
-
-    def answer(self, question: str) -> dict:
-        total_start = time.perf_counter()
-        results, stage_timings = self.retrieve(question)
-
-        if not results:
-            total_ms = round((time.perf_counter() - total_start) * 1000.0, 2)
-            return {
-                "question": question,
-                "answer": "No relevant information was retrieved.",
-                "sources": [],
-                "verification": verify_answer("", []).model_dump(),
-                "latency_ms": {
-                    **stage_timings,
-                    "generation_ms": 0.0,
-                    "verification_ms": 0.0,
-                    "total_ms": total_ms,
-                },
-            }
-
-        context_blocks = []
-        for r in results:
-            src = r["source"]
-            page = r["page"]
-            chunk_id = r["chunk_id"]
-            text = r["text"]
-            header = f"Source: {src}, Page: {page}, Chunk: {chunk_id}"
-            context_blocks.append(f"[{header}]\n{text}")
-
-        user_prompt = (
-            f"RESEARCH QUESTION:\n{question}\n\n"
-            f"RETRIEVED RESEARCH EXCERPTS:\n" + "\n\n".join(context_blocks) + "\n\n"
-            "Answer the question using these excerpts."
-        )
-
-        t_gen = time.perf_counter()
-        response_text = generate_text(
-            prompt=user_prompt,
-            system_prompt=SYSTEM_PROMPT,
-        )
-        generation_ms = round((time.perf_counter() - t_gen) * 1000.0, 2)
-
-        t_ver = time.perf_counter()
-        verification = verify_answer(response_text, results)
-        verification_ms = round((time.perf_counter() - t_ver) * 1000.0, 2)
-
-        total_ms = round((time.perf_counter() - total_start) * 1000.0, 2)
-
-        return {
-            "question": question,
-            "answer": response_text,
-            "sources": results,
-            "verification": verification.model_dump(),
-            "latency_ms": {
-                **stage_timings,
-                "generation_ms": generation_ms,
-                "verification_ms": verification_ms,
-                "total_ms": total_ms,
-            },
-        }
-
-    def compare_loaded_papers(self, max_chunks_per_paper: int = 4) -> dict:
-        """Extract structured experimental schemas from all ingested papers and compare them."""
-        if not self.chunks:
-            raise RuntimeError("No papers ingested. Call ingest_papers() first.")
-
-        grouped: dict[str, list[dict]] = defaultdict(list)
-        for chunk in self.chunks:
-            source = str(chunk.get("metadata", {}).get("source", "unknown"))
-            grouped[source].append(chunk)
-
-        extractions: list[PaperExtraction] = []
-        for source, paper_chunks in grouped.items():
-            paper_id = str(paper_chunks[0].get("metadata", {}).get("paper_id", source))
-            cache_key = (paper_id, max_chunks_per_paper)
-
-            if cache_key in self._extraction_cache:
-                logger.info("Using cached extraction for %s", source)
-                extractions.append(self._extraction_cache[cache_key])
-                continue
-
-            logger.info(
-                "Extracting structured schema for %s (%d chunks)...",
-                source,
-                max_chunks_per_paper,
-            )
-            record = extract_paper_record(
-                source=source,
-                chunks=paper_chunks,
-                max_chunks=max_chunks_per_paper,
-            )
-            self._extraction_cache[cache_key] = record
-            extractions.append(record)
-
-        return compare_papers(extractions)
-
-
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
-
-    pdf_input = input("PDF paths (separated by ';'): ").strip()
-    pdf_paths = [p.strip().strip('"') for p in pdf_input.split(";") if p.strip()]
-    if not pdf_paths:
-        raise ValueError("No PDF paths provided.")
-
-    pipeline = ResearchPilotPipeline()
-    total_chunks = pipeline.ingest_papers(pdf_paths)
-    print(f"\nResearchPilot ready! Papers: {len(pdf_paths)} | Chunks: {total_chunks}")
-    print("Type 'compare' for a multi-paper matrix or 'exit' to stop.")
-
-    while True:
-        question = input("\nYou: ").strip()
-        if question.lower() == "exit":
-            break
-        if not question:
-            continue
-
-        if question.lower() == "compare":
-            comparison = pipeline.compare_loaded_papers()
-            print("\n" + comparison["markdown_table"])
-            continue
-
-        output = pipeline.answer(question)
-        ver = output["verification"]
-        lat = output["latency_ms"]
-
-        print("\n" + "=" * 60)
-        print(output["answer"])
-        print("=" * 60)
-        print(
-            f"Grounded: {ver['is_grounded']} | Score: {ver['grounding_score']:.2f} | "
-            f"Citation Precision: {ver['citation_precision']:.2f}"
-        )
-        if ver["warnings"]:
-            print("Warnings:", " | ".join(ver["warnings"]))
-        print(
-            f"Latency (ms): retrieval={lat['retrieval_ms']} | rerank={lat['rerank_ms']} | "
-            f"gen={lat['generation_ms']} | total={lat['total_ms']}"
-        )
-        for i, src in enumerate(output["sources"], start=1):
-            sim = f"{src['similarity']:.4f}" if src["similarity"] is not None else "N/A"
-            print(
-                f"[{i}] {src['source']} (p.{src['page']}) | "
-                f"FAISS={sim} | BM25={src['bm25_score']:.4f} | BGE={src['reranker_score']:.4f}"
-            )

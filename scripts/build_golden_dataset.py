@@ -1,4 +1,5 @@
 import argparse
+import inspect
 import json
 import logging
 import re
@@ -11,11 +12,11 @@ from researchpilot.generation.llm_backend import generate_text
 logger = logging.getLogger(__name__)
 
 _SYSTEM_PROMPT = """You are a scientific benchmark creator for a RAG evaluation suite.
-Given a single excerpt from a chemical engineering research paper, write ONE specific,
+Given an excerpt from a chemical engineering research paper, write ONE specific,
 self-contained technical question that can be answered directly from the excerpt.
 
 Rules:
-1. Return ONLY a valid JSON object with keys: "question" (string) and "expected_keywords" (list of 2-4 exact technical terms or numbers that appear verbatim in the excerpt).
+1. Return ONLY a valid JSON object with keys: "question" (string) and "expected_keywords" (list of 2-4 exact technical terms or numbers that appear in the excerpt).
 2. Do NOT mention "the excerpt", "the text", or "this passage" in the question.
 3. Prefer questions about catalysts, reaction conditions, temperatures, mechanisms, stability, or conversion metrics."""
 
@@ -26,7 +27,7 @@ def _score_chunk(chunk: dict) -> float:
     text = chunk.get("text", "")
     section = str(meta.get("section", "")).lower()
 
-    if len(text) < 250 or "reference" in section:
+    if len(text) < 200 or "reference" in section:
         return -10.0
 
     score = 0.0
@@ -72,11 +73,29 @@ def _select_diverse_chunks(chunks: list[dict], per_paper: int) -> list[dict]:
 
 def _parse_json(raw: str) -> dict:
     cleaned = raw.strip()
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start != -1 and end != -1 and end > start:
-        cleaned = cleaned[start : end + 1]
+    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL)
+    if fenced:
+        cleaned = fenced.group(1)
+    else:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end != -1 and end > start:
+            cleaned = cleaned[start : end + 1]
     return json.loads(cleaned)
+
+
+def _call_llm(prompt: str) -> str:
+    """Call generate_text with json_mode if supported by the current llm_backend."""
+    kwargs: dict = {
+        "prompt": prompt,
+        "system_prompt": _SYSTEM_PROMPT,
+        "max_tokens": 220,
+        "num_ctx": 2048,
+        "temperature": 0.2,
+    }
+    if "json_mode" in inspect.signature(generate_text).parameters:
+        kwargs["json_mode"] = True
+    return generate_text(**kwargs)
 
 
 def build_dataset(index_dir: str | Path, output_path: str | Path, per_paper: int = 6) -> Path:
@@ -89,8 +108,14 @@ def build_dataset(index_dir: str | Path, output_path: str | Path, per_paper: int
 
     chunks = json.loads(chunks_path.read_text(encoding="utf-8"))
     sampled = _select_diverse_chunks(chunks, per_paper=per_paper)
+    if not sampled:
+        raise RuntimeError(
+            f"No eligible chunks found in {chunks_path} (loaded {len(chunks)} total chunks)."
+        )
 
     dataset: list[dict] = []
+    last_error: str | None = None
+
     for idx, chunk in enumerate(sampled, start=1):
         meta = chunk.get("metadata", {})
         source = str(meta.get("source", "unknown"))
@@ -104,21 +129,14 @@ def build_dataset(index_dir: str | Path, output_path: str | Path, per_paper: int
         )
 
         try:
-            raw = generate_text(
-                prompt=prompt,
-                system_prompt=_SYSTEM_PROMPT,
-                max_tokens=220,
-                num_ctx=2048,
-                temperature=0.2,
-                json_mode=True,
-            )
+            raw = _call_llm(prompt)
             parsed = _parse_json(raw)
-            question = str(parsed.get("question", "")).strip()
-            raw_keywords = parsed.get("expected_keywords", [])
+            question = str(parsed.get("question") or parsed.get("Question") or "").strip()
+            raw_keywords = parsed.get("expected_keywords") or parsed.get("keywords") or []
             if not question:
+                last_error = f"Empty question in LLM response: {raw[:120]}"
                 continue
 
-            # Keep only keywords that genuinely appear in the source chunk
             text_lower = text.lower()
             verified_keywords = [
                 str(kw).strip()
@@ -127,7 +145,7 @@ def build_dataset(index_dir: str | Path, output_path: str | Path, per_paper: int
             ][:4]
 
             item = EvalQuestion(
-                id=f"q{idx}",
+                id=f"q{len(dataset) + 1}",
                 question=question,
                 expected_source=source,
                 expected_pages=[page],
@@ -136,7 +154,14 @@ def build_dataset(index_dir: str | Path, output_path: str | Path, per_paper: int
             dataset.append(item.model_dump())
             logger.info("[%d/%d] %s p.%d -> %s", idx, len(sampled), source, page, question)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Skipped chunk %d (%s p.%d): %s", idx, source, page, exc)
+            last_error = f"{type(exc).__name__}: {exc}"
+            logger.warning("Skipped chunk %d (%s p.%d): %s", idx, source, page, last_error)
+
+    if not dataset:
+        raise RuntimeError(
+            f"Generated 0 questions out of {len(sampled)} chunks. "
+            f"Make sure Ollama is running. Last error: {last_error}"
+        )
 
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -146,10 +171,16 @@ def build_dataset(index_dir: str | Path, output_path: str | Path, per_paper: int
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build a golden RAG evaluation dataset from saved chunks.")
-    parser.add_argument("--index-dir", default="index_store/default", help="Directory containing chunks.json.")
+    parser = argparse.ArgumentParser(
+        description="Build a golden RAG evaluation dataset from saved chunks."
+    )
+    parser.add_argument(
+        "--index-dir", default="index_store/default", help="Directory containing chunks.json."
+    )
     parser.add_argument("--output", default="eval/golden_dataset.json", help="Output JSON path.")
-    parser.add_argument("--per-paper", type=int, default=6, help="Questions to generate per paper (default: 6).")
+    parser.add_argument(
+        "--per-paper", type=int, default=6, help="Questions to generate per paper (default: 6)."
+    )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
