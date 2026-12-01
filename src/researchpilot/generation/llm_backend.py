@@ -1,8 +1,8 @@
-from collections.abc import Iterator
-from functools import lru_cache
 import json
 import logging
 import time
+from collections.abc import Iterator
+from functools import lru_cache
 
 import httpx
 import ollama
@@ -18,23 +18,37 @@ def get_ollama_client() -> ollama.Client:
     return ollama.Client(host=config.OLLAMA_HOST)
 
 
+def _normalize_base_url(raw_url: str, default_url: str) -> str:
+    cleaned = (raw_url or default_url).strip().rstrip("/")
+    if not cleaned:
+        cleaned = default_url.rstrip("/")
+    return cleaned
+
+
 def _resolve_cloud_settings(provider: str) -> tuple[str, str, str]:
     """Return (base_url, api_key, model) for the selected cloud provider."""
+    provider = provider.strip().lower()
     if provider == "groq":
-        if not config.GROQ_API_KEY:
+        api_key = config.GROQ_API_KEY.strip()
+        if not api_key:
             raise RuntimeError("GROQ_API_KEY is not set in environment or .env.")
-        return config.GROQ_BASE_URL.rstrip("/"), config.GROQ_API_KEY, config.GROQ_MODEL
+        base_url = _normalize_base_url(config.GROQ_BASE_URL, "https://api.groq.com/openai/v1")
+        model = (config.GROQ_MODEL or "llama-3.3-70b-versatile").strip()
+        return base_url, api_key, model
 
     if provider == "openrouter":
-        if not config.OPENROUTER_API_KEY:
+        api_key = config.OPENROUTER_API_KEY.strip()
+        if not api_key:
             raise RuntimeError("OPENROUTER_API_KEY is not set in environment or .env.")
-        return (
-            config.OPENROUTER_BASE_URL.rstrip("/"),
-            config.OPENROUTER_API_KEY,
-            config.OPENROUTER_MODEL,
+        base_url = _normalize_base_url(
+            config.OPENROUTER_BASE_URL, "https://openrouter.ai/api/v1"
         )
+        model = (config.OPENROUTER_MODEL or "openrouter/free").strip()
+        return base_url, api_key, model
 
-    raise ValueError(f"Unsupported LLM_PROVIDER: '{provider}'. Use 'ollama', 'groq', or 'openrouter'.")
+    raise ValueError(
+        f"Unsupported LLM_PROVIDER: '{provider}'. Use 'ollama', 'groq', or 'openrouter'."
+    )
 
 
 def _build_messages(

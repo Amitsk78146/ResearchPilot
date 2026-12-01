@@ -349,7 +349,7 @@ def create_app(
             return active_pipeline.compare_loaded_papers(**kwargs)
         except RuntimeError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("Comparison endpoint failed")
             raise HTTPException(status_code=500, detail=f"Comparison failed: {exc}") from exc
 
