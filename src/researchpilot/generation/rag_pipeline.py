@@ -4,6 +4,7 @@ import time
 from collections import defaultdict
 from collections.abc import Iterator
 from pathlib import Path
+from dataclasses import asdict
 
 import httpx
 import ollama
@@ -219,12 +220,14 @@ class ResearchPilotPipeline:
             )
             gen_ms = round((time.perf_counter() - t_gen) * 1000, 2)
             total_ms = round((time.perf_counter() - t_start) * 1000, 2)
-            empty_report = VerificationReport(
-                is_grounded=True,
-                grounding_score=1.0,
-                citation_precision=1.0,
-                warnings=[],
-            ).model_dump()
+            empty_report = asdict(
+            VerificationReport(
+            is_grounded=True,
+            grounding_score=1.0,
+            citation_precision=1.0,
+            warnings=[],
+            )
+            )
             return {
                 "question": question,
                 "rewritten_query": question,
