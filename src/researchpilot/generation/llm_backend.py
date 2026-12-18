@@ -46,8 +46,19 @@ def _resolve_cloud_settings(provider: str) -> tuple[str, str, str]:
         model = (config.OPENROUTER_MODEL or "openrouter/free").strip()
         return base_url, api_key, model
 
+    if provider == "gemini":
+        api_key = config.GEMINI_API_KEY.strip()
+        if not api_key:
+            raise RuntimeError("GEMINI_API_KEY is not set in environment or .env.")
+        base_url = _normalize_base_url(
+            config.GEMINI_BASE_URL,
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+        )
+        model = (config.GEMINI_MODEL or "gemini-3.8-flash").strip()
+        return base_url, api_key, model
+
     raise ValueError(
-        f"Unsupported LLM_PROVIDER: '{provider}'. Use 'ollama', 'groq', or 'openrouter'."
+        f"Unsupported LLM_PROVIDER: '{provider}'. Use 'ollama', 'groq', 'openrouter', or 'gemini'."
     )
 
 
@@ -114,7 +125,7 @@ def _cloud_chat_completion(
             resp.raise_for_status()
             data = resp.json()
             return data["choices"][0]["message"]["content"].strip()
-        except Exception as exc:
+        except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
             last_error = exc
             if attempt < max_retries:
                 time.sleep(2**attempt)
@@ -144,22 +155,24 @@ def _cloud_stream_completion(
     }
     url = f"{base_url}/chat/completions"
 
-    with httpx.Client(timeout=config.LLM_TIMEOUT_SECONDS) as client:
-        with client.stream("POST", url, headers=headers, json=payload) as resp:
-            resp.raise_for_status()
-            for line in resp.iter_lines():
-                if not line or not line.startswith("data:"):
-                    continue
-                raw = line[len("data:") :].strip()
-                if raw == "[DONE]":
-                    break
-                try:
-                    chunk = json.loads(raw)
-                    delta = chunk["choices"][0].get("delta", {}).get("content", "")
-                    if delta:
-                        yield delta
-                except (json.JSONDecodeError, KeyError, IndexError):
-                    continue
+    with (
+        httpx.Client(timeout=config.LLM_TIMEOUT_SECONDS) as client,
+        client.stream("POST", url, headers=headers, json=payload) as resp,
+    ):
+        resp.raise_for_status()
+        for line in resp.iter_lines():
+            if not line or not line.startswith("data:"):
+                continue
+            raw = line[len("data:") :].strip()
+            if raw == "[DONE]":
+                break
+            try:
+                chunk = json.loads(raw)
+                delta = chunk["choices"][0].get("delta", {}).get("content", "")
+                if delta:
+                    yield delta
+            except (json.JSONDecodeError, KeyError, IndexError):
+                continue
 
 
 def generate_text(

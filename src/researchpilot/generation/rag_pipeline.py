@@ -171,8 +171,8 @@ def route_query(
         route_val = str(parsed.get("route", "")).strip().lower()
         if route_val in {"research", "general"}:
             return route_val, "LLM router classification"  # type: ignore[return-value]
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception:
+        logger.debug("LLM router classification failed; defaulting to research.", exc_info=True)
 
     return "research", "Defaulted to research with loaded papers"
 

@@ -1,6 +1,9 @@
 import json
 import logging
 import re
+import time
+from contextvars import ContextVar
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -8,13 +11,21 @@ import faiss
 import numpy as np
 from rank_bm25 import BM25Okapi
 
-from researchpilot.config import EMBEDDING_MODEL, RRF_K
+from researchpilot import config
 from researchpilot.generation.llm_backend import get_ollama_client
 from researchpilot.retrieval.scientific_terms import expand_scientific_terms
 
 logger = logging.getLogger(__name__)
 
-_SUBSCRIPT_MAP = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
+_SUBSCRIPT_MAP = str.maketrans(
+    "\u2080\u2081\u2082\u2083\u2084\u2085\u2086\u2087\u2088\u2089",
+    "0123456789",
+)
+_GEMINI_EMBED_BATCH_SIZE = 64
+_EMBED_TASK_TYPE: ContextVar[str] = ContextVar(
+    "_EMBED_TASK_TYPE",
+    default="RETRIEVAL_DOCUMENT",
+)
 SearchMode = Literal["hybrid", "dense", "bm25"]
 
 
@@ -24,11 +35,77 @@ def tokenize(text: str) -> list[str]:
     return re.findall(r"[a-z0-9]+(?:[./+-][a-z0-9]+)*", text.lower())
 
 
-def generate_embeddings(texts: list[str]) -> np.ndarray:
-    """Generate float32 embeddings via Ollama."""
-    client = get_ollama_client()
-    response = client.embed(model=EMBEDDING_MODEL, input=texts)
-    return np.array(response["embeddings"], dtype="float32")
+@lru_cache(maxsize=2)
+def _get_gemini_client(api_key: str):
+    """Lazily initialize and cache the Gemini client."""
+    from google import genai
+
+    return genai.Client(api_key=api_key)
+
+
+def _embed_with_gemini(texts: list[str], task_type: str, max_retries: int = 2) -> np.ndarray:
+    from google.genai import types
+
+    api_key = config.GEMINI_API_KEY.strip()
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY is not set in environment or .env.")
+
+    client = _get_gemini_client(api_key)
+    all_vectors: list[list[float]] = []
+
+    for start in range(0, len(texts), _GEMINI_EMBED_BATCH_SIZE):
+        batch = texts[start : start + _GEMINI_EMBED_BATCH_SIZE]
+        for attempt in range(max_retries + 1):
+            try:
+                response = client.models.embed_content(
+                    model=config.EMBEDDING_MODEL,
+                    contents=batch,
+                    config=types.EmbedContentConfig(
+                        task_type=task_type,
+                        output_dimensionality=config.EMBEDDING_DIM,
+                    ),
+                )
+                all_vectors.extend(emb.values for emb in response.embeddings)
+                break
+            except Exception as exc:
+                err = str(exc).upper()
+                retryable = "429" in err or "RESOURCE_EXHAUSTED" in err or "503" in err
+                if retryable and attempt < max_retries:
+                    delay = 2 ** (attempt + 1)
+                    logger.warning(
+                        "Gemini embedding rate-limited/unavailable; retrying in %ds...",
+                        delay,
+                    )
+                    time.sleep(delay)
+                    continue
+                raise
+
+    vectors = np.array(all_vectors, dtype="float32")
+    faiss.normalize_L2(vectors)
+    return vectors
+
+
+def generate_embeddings(
+    texts: list[str],
+    task_type: str | None = None,
+) -> np.ndarray:
+    """Generate float32 embeddings via Ollama (local) or Gemini API (cloud)."""
+    if not texts:
+        return np.empty((0, 0), dtype="float32")
+
+    provider = config.EMBEDDING_PROVIDER
+    if provider == "ollama":
+        client = get_ollama_client()
+        response = client.embed(model=config.EMBEDDING_MODEL, input=texts)
+        return np.array(response["embeddings"], dtype="float32")
+
+    if provider == "gemini":
+        effective_task = task_type or _EMBED_TASK_TYPE.get()
+        return _embed_with_gemini(texts, task_type=effective_task)
+
+    raise ValueError(
+        f"Unsupported EMBEDDING_PROVIDER: '{provider}'. Use 'ollama' or 'gemini'."
+    )
 
 
 def _build_bm25_index(chunks: list[dict]) -> BM25Okapi:
@@ -46,7 +123,12 @@ def create_vector_database(chunks: list[dict]):
     texts = [chunk["text"] for chunk in chunks]
 
     # A. Semantic embeddings (FAISS)
-    embeddings = generate_embeddings(texts)
+    token = _EMBED_TASK_TYPE.set("RETRIEVAL_DOCUMENT")
+    try:
+        embeddings = generate_embeddings(texts)
+    finally:
+        _EMBED_TASK_TYPE.reset(token)
+
     faiss.normalize_L2(embeddings)
     dimension = embeddings.shape[1]
 
@@ -84,7 +166,9 @@ def save_database(
     )
 
     manifest = {
-        "embedding_model": EMBEDDING_MODEL,
+        "embedding_provider": config.EMBEDDING_PROVIDER,
+        "embedding_model": config.EMBEDDING_MODEL,
+        "embedding_dim": int(index.d),
         "num_chunks": len(chunks),
         "loaded_papers": loaded_papers or [],
     }
@@ -115,6 +199,15 @@ def load_database(save_dir: str | Path):
         else {}
     )
 
+    saved_model = manifest.get("embedding_model")
+    if saved_model and saved_model != config.EMBEDDING_MODEL:
+        logger.warning(
+            "Loaded index was built with embedding_model='%s', "
+            "but current EMBEDDING_MODEL='%s'. Rebuild the index before searching.",
+            saved_model,
+            config.EMBEDDING_MODEL,
+        )
+
     bm25_index = _build_bm25_index(chunks)
     logger.info("Loaded hybrid index from %s (%d chunks)", target_dir, len(chunks))
     return faiss_index, chunks, bm25_index, manifest
@@ -139,7 +232,12 @@ def search_database(
     faiss_score_map: dict[int, float] = {}
     faiss_ranked: list[int] = []
     if mode in ("hybrid", "dense"):
-        query_embedding = generate_embeddings([question])
+        token = _EMBED_TASK_TYPE.set("RETRIEVAL_QUERY")
+        try:
+            query_embedding = generate_embeddings([question])
+        finally:
+            _EMBED_TASK_TYPE.reset(token)
+
         faiss.normalize_L2(query_embedding)
         faiss_scores, faiss_indices = index.search(query_embedding, candidate_k)
         for idx, score in zip(faiss_indices[0], faiss_scores[0], strict=True):
@@ -160,16 +258,16 @@ def search_database(
     if mode == "dense":
         ranked_indices = faiss_ranked[:top_k]
         for rank, idx in enumerate(ranked_indices, start=1):
-            rrf_scores[idx] = 1.0 / (RRF_K + rank)
+            rrf_scores[idx] = 1.0 / (config.RRF_K + rank)
     elif mode == "bm25":
         ranked_indices = bm25_ranked[:top_k]
         for rank, idx in enumerate(ranked_indices, start=1):
-            rrf_scores[idx] = 1.0 / (RRF_K + rank)
+            rrf_scores[idx] = 1.0 / (config.RRF_K + rank)
     else:
         for rank, idx in enumerate(faiss_ranked, start=1):
-            rrf_scores[idx] = rrf_scores.get(idx, 0.0) + 1.0 / (RRF_K + rank)
+            rrf_scores[idx] = rrf_scores.get(idx, 0.0) + 1.0 / (config.RRF_K + rank)
         for rank, idx in enumerate(bm25_ranked, start=1):
-            rrf_scores[idx] = rrf_scores.get(idx, 0.0) + 1.0 / (RRF_K + rank)
+            rrf_scores[idx] = rrf_scores.get(idx, 0.0) + 1.0 / (config.RRF_K + rank)
         ranked_indices = sorted(rrf_scores, key=rrf_scores.get, reverse=True)[:top_k]
 
     results = []

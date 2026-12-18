@@ -1,25 +1,20 @@
-FROM python:3.10-slim
-
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
-    RESEARCHPILOT_DB_PATH=/tmp/researchpilot/researchpilot.db
+FROM python:3.11-slim
 
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app/src \
+    RESEARCHPILOT_API_URL=http://127.0.0.1:8000
 
-COPY pyproject.toml README.md ./
-COPY src ./src
-COPY app.py ./app.py
-COPY eval ./eval
+COPY requirements-cloud.txt .
+RUN pip install --no-cache-dir -r requirements-cloud.txt
 
-RUN pip install --upgrade pip && pip install . \
-    && mkdir -p /tmp/researchpilot/uploads && chmod -R 777 /tmp/researchpilot
+COPY . .
 
-EXPOSE 7860
+RUN mkdir -p /app/data /app/index_store /app/Summaries /app/eval \
+    && chmod -R 777 /app/data /app/index_store /app/Summaries /app/eval \
+    && sed -i 's/\r$//' /app/start.sh \
+    && chmod +x /app/start.sh
 
-CMD ["uvicorn", "researchpilot.api.main:app", "--host", "0.0.0.0", "--port", "7860"]
+CMD ["/app/start.sh"]
