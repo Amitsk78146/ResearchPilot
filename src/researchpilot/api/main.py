@@ -102,21 +102,6 @@ def create_app(
     active_db = db or ResearchPilotDB()
     active_job_manager = IngestionJobManager()
 
-    if (
-        pipeline is None
-        and (DEFAULT_INDEX_DIR / "faiss.index").exists()
-        and (DEFAULT_INDEX_DIR / "chunks.json").exists()
-    ):
-        try:
-            active_pipeline.load_index(DEFAULT_INDEX_DIR)
-            logger.info(
-                "Auto-loaded index from %s (%d chunks)",
-                DEFAULT_INDEX_DIR,
-                len(active_pipeline.chunks),
-            )
-        except OSError as exc:
-            logger.warning("Could not auto-load default index: %s", exc)
-
     fastapi_app = FastAPI(
         title="ResearchPilot API",
         version="0.2.0",
@@ -243,7 +228,7 @@ def create_app(
     ) -> dict:
         saved_paths = _save_upload_files(files, upload_dir=UPLOAD_DIR)
         try:
-            result = _ingest_paths_into_pipeline(saved_paths, append=True)
+            result = _ingest_paths_into_pipeline(saved_paths, append=False)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -260,14 +245,14 @@ def create_app(
         filenames = [p.name.split("_", 1)[1] if "_" in p.name else p.name for p in saved_paths]
         job = active_job_manager.create_job(filenames)
 
-        def _worker(_job_id: str, paths: list[Path], update_progress) -> dict:
-            return _ingest_paths_into_pipeline(
-                paths,
-                append=True,
-                progress_cb=lambda done_count, current: update_progress(
-                    _job_id, done_count, current
-                ),
-            )
+    def _worker(_job_id: str, paths: list[Path], update_progress) -> dict:
+        return _ingest_paths_into_pipeline(
+            paths,
+            append=False,
+            progress_cb=lambda done_count, current: update_progress(
+                _job_id, done_count, current
+            ),
+        )
 
         started = active_job_manager.start_job(job["job_id"], saved_paths, _worker)
         return {"message": "Background ingestion started.", "job": started}
